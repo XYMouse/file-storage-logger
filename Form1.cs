@@ -1,0 +1,1624 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Windows.Forms;
+using ClosedXML.Excel;
+
+namespace 视频内容制作与多平台发布进度管理表
+{
+    public partial class Form1 : Form
+    {
+        private DataGridView dgv;
+        private TabControl bottomTabs;
+
+        private string projectsRoot = "VideoSheetsData";
+        private string baseDir = "VideoSheetsData";
+        private string orderFile = "sheet_order.txt";
+
+        // ===== 项目选择 =====
+        private ComboBox cboProject;
+        private string currentProject = "默认项目";
+        private bool suppressProjectChange = false;
+        private const string ItemNewProject = "＋ 新建项目…";
+        private const string ItemRenameProject = "✎ 重命名当前项目…";
+        private const string ItemDeleteProject = "✖ 删除当前项目…";
+
+        // ===== 未保存标记 =====
+        private bool isDirty = false;
+        private string currentSheetName = null;
+
+        private int dragTabIndex = -1;
+        private Point dragStartPoint = Point.Empty;
+        private bool isDragging = false;
+        private int lastValidTabIndex = 0;
+        private bool isLoadingSheet = false;
+        private bool suppressTabLoad = false;
+
+        // ===== 列拖动状态 =====
+        private int colDragIndex = -1;
+        private Point colDragStart = Point.Empty;
+        private bool isColDragging = false;
+
+        // ===== 日期弹窗 =====
+        private Form datePopup = null;
+
+        // ===== 右键菜单作用的列 =====
+        private int checkMenuCol = -1;
+        private int headerMenuCol = -1;
+
+        // ===== 多选后左键点勾选框 =====
+        private List<int> pendingCheckRows = null;
+
+        public Form1()
+        {
+            InitUI();
+        }
+
+        // ===== 美化 =====
+        private Button MakeButton(string text, int width, bool primary = false)
+        {
+            var b = new Button
+            {
+                Text = text,
+                Width = width,
+                Height = 34,
+                FlatStyle = FlatStyle.Flat,
+                UseVisualStyleBackColor = false,
+                BackColor = primary ? Color.FromArgb(74, 128, 245) : Color.White,
+                ForeColor = primary ? Color.White : Color.FromArgb(60, 70, 90),
+                Font = new Font("微软雅黑", 9F),
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0, 0, 8, 0),
+                TabStop = false
+            };
+            b.FlatAppearance.BorderSize = 1;
+            b.FlatAppearance.BorderColor = primary ? Color.FromArgb(74, 128, 245) : Color.FromArgb(214, 221, 232);
+            b.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(96, 145, 250) : Color.FromArgb(240, 246, 255);
+            b.FlatAppearance.MouseDownBackColor = primary ? Color.FromArgb(56, 112, 232) : Color.FromArgb(226, 237, 255);
+            return b;
+        }
+
+        private Label MakeSep()
+        {
+            return new Label
+            {
+                Width = 1,
+                Height = 22,
+                BackColor = Color.FromArgb(228, 233, 242),
+                Margin = new Padding(6, 6, 14, 0)
+            };
+        }
+
+        private void InitUI()
+        {
+            this.Text = Path.GetFileNameWithoutExtension(Application.ExecutablePath);
+
+            this.Size = new Size(1400, 880);
+            this.MinimumSize = new Size(1000, 600);
+            this.StartPosition = FormStartPosition.CenterScreen;
+            this.Font = new Font("微软雅黑", 9F);
+            this.BackColor = Color.FromArgb(243, 246, 251);
+
+            // ===== 顶部工具栏 =====
+            FlowLayoutPanel topPanel = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 54,
+                Padding = new Padding(12, 10, 12, 10),
+                BackColor = Color.White,
+                WrapContents = false
+            };
+            topPanel.Paint += (s, e) =>
+            {
+                using (Pen p = new Pen(Color.FromArgb(228, 233, 242)))
+                    e.Graphics.DrawLine(p, 0, topPanel.Height - 1, topPanel.Width, topPanel.Height - 1);
+            };
+
+            Button btnAddRow = MakeButton("新增行", 80);
+            Button btnAddCol = MakeButton("+ 新增平台/列", 112);
+            Button btnDelRow = MakeButton("删除选中行", 96);
+            Label sep1 = MakeSep();
+            Button btnReset = MakeButton("重置当前表", 96);
+            Button btnDelSheet = MakeButton("删除当前表", 96);
+            Label sep2 = MakeSep();
+            Button btnRenameSheet = MakeButton("重命名当前表", 106);
+            Button btnRenameCol = MakeButton("修改列名", 86);
+            Button btnSave = MakeButton("保存数据", 86, true);
+            Button btnExport = MakeButton("导出Excel", 86);
+            Button btnImport = MakeButton("导入Excel", 86);
+            Label sep3 = MakeSep();
+
+            Label lblProject = new Label
+            {
+                Text = "项目：",
+                AutoSize = true,
+                ForeColor = Color.FromArgb(60, 70, 90),
+                Font = new Font("微软雅黑", 9F),
+                Margin = new Padding(6, 9, 2, 0)
+            };
+
+            cboProject = new ComboBox
+            {
+                Width = 170,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Font = new Font("微软雅黑", 9F),
+                Margin = new Padding(0, 5, 0, 0)
+            };
+            cboProject.SelectedIndexChanged += (s, e) => ProjectCombo_SelectedIndexChanged();
+
+            btnAddRow.Click += (s, e) => AddNewRow();
+            btnAddCol.Click += (s, e) => AddNewColumn();
+            btnDelRow.Click += (s, e) => DeleteSelectedRows();
+            btnReset.Click += (s, e) => ResetCurrentTemplate();
+            btnDelSheet.Click += (s, e) => DeleteCurrentSheet();
+            btnRenameSheet.Click += (s, e) => RenameCurrentSheet();
+            btnRenameCol.Click += (s, e) => RenameColumn();
+            btnSave.Click += (s, e) => SaveCurrentSheet();
+            btnExport.Click += (s, e) => ExportExcel();
+            btnImport.Click += (s, e) => ImportExcel();
+
+            topPanel.Controls.AddRange(new Control[] {
+                btnAddRow, btnAddCol, btnDelRow, sep1,
+                btnRenameSheet, btnRenameCol, btnSave, btnExport, btnImport,
+                sep2,
+                btnReset, btnDelSheet,
+                sep3, lblProject, cboProject
+            });
+            this.Controls.Add(topPanel);
+
+            // ===== 表格 =====
+            dgv = new DataGridView
+            {
+                Dock = DockStyle.Fill,
+                AllowUserToAddRows = false,
+                AllowUserToResizeRows = false,
+                AllowUserToOrderColumns = false,
+                RowHeadersVisible = false,
+                BackgroundColor = Color.White,
+                SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+                MultiSelect = true,
+                ColumnHeadersVisible = true,
+                ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
+                ColumnHeadersHeight = 44,
+                EnableHeadersVisualStyles = false,
+                GridColor = Color.FromArgb(233, 237, 245),
+                CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
+                ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None,
+                BorderStyle = BorderStyle.None,
+                RowTemplate = { Height = 36 },
+                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None,
+                EditMode = DataGridViewEditMode.EditOnKeystrokeOrF2
+            };
+
+            dgv.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(100, 133, 190);
+            dgv.ColumnHeadersDefaultCellStyle.ForeColor = Color.White;
+            dgv.ColumnHeadersDefaultCellStyle.Font = new Font("微软雅黑", 9.5F, FontStyle.Bold);
+            dgv.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            dgv.ColumnHeadersDefaultCellStyle.SelectionBackColor = Color.FromArgb(100, 133, 190);
+            dgv.ColumnHeadersDefaultCellStyle.SelectionForeColor = Color.White;
+            dgv.ColumnHeadersDefaultCellStyle.Padding = new Padding(6, 0, 6, 0);
+
+            dgv.DefaultCellStyle.BackColor = Color.White;
+            dgv.DefaultCellStyle.ForeColor = Color.FromArgb(50, 55, 65);
+            dgv.DefaultCellStyle.Font = new Font("微软雅黑", 9F);
+            dgv.DefaultCellStyle.SelectionBackColor = Color.FromArgb(220, 234, 255);
+            dgv.DefaultCellStyle.SelectionForeColor = Color.FromArgb(20, 40, 80);
+            dgv.DefaultCellStyle.Padding = new Padding(6, 0, 6, 0);
+            dgv.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(249, 251, 255);
+
+            dgv.CellClick += Dgv_CellClick;
+            dgv.CellPainting += Dgv_CellPainting;
+            dgv.MouseDown += Dgv_MouseDown;
+            dgv.MouseMove += Dgv_MouseMove;
+            dgv.MouseUp += Dgv_MouseUp;
+
+            // ===== 未保存标记 =====
+            dgv.CellValueChanged += (s, e) => MarkDirty();
+            dgv.RowsAdded += (s, e) => MarkDirty();
+            dgv.RowsRemoved += (s, e) => MarkDirty();
+
+            // ===== 关闭窗口时询问是否保存 =====
+            this.FormClosing += (s, e) =>
+            {
+                if (!isDirty) return;
+
+                var r = MessageBox.Show("当前表格有未保存的修改，关闭前是否保存？", "关闭确认",
+                    MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+
+                if (r == DialogResult.Cancel) { e.Cancel = true; return; }
+                if (r == DialogResult.Yes)
+                {
+                    if (!SaveCurrentSheetSilently()) e.Cancel = true;
+                }
+            };
+
+            // ===== 底部标签 =====
+            bottomTabs = new TabControl
+            {
+                Dock = DockStyle.Bottom,
+                Height = 40,
+                Font = new Font("微软雅黑", 9.5F),
+                Padding = new Point(18, 5),
+                DrawMode = TabDrawMode.OwnerDrawFixed
+            };
+            bottomTabs.DrawItem += BottomTabControl_DrawItem;
+            bottomTabs.MouseDown += BottomTabControl_MouseDown;
+            bottomTabs.MouseMove += BottomTabControl_MouseMove;
+            bottomTabs.MouseUp += BottomTabControl_MouseUp;
+
+            bottomTabs.SelectedIndexChanged += (s, e) =>
+            {
+                if (suppressTabLoad) return;
+
+                if (bottomTabs.SelectedTab != null && bottomTabs.SelectedTab.Tag?.ToString() == "__ADD__")
+                {
+                    int oldIdx = lastValidTabIndex;
+                    if (oldIdx >= 0 && oldIdx < bottomTabs.TabPages.Count && bottomTabs.TabPages[oldIdx].Tag?.ToString() != "__ADD__")
+                    {
+                        bottomTabs.SelectedIndex = oldIdx;
+                        AddNewSheet();
+                    }
+                }
+                else if (bottomTabs.SelectedTab != null)
+                {
+                    AutoSaveCurrentSheet();                   // 换标签前自动保存上一个表
+                    lastValidTabIndex = bottomTabs.SelectedIndex;
+                    LoadSheetIntoGrid(bottomTabs.SelectedTab.Text);
+                    SaveSheetOrder();
+                }
+            };
+
+            // ===== 底部标签右键菜单 =====
+            ContextMenuStrip tabMenu = new ContextMenuStrip();
+            ToolStripMenuItem miAdd = new ToolStripMenuItem("添加");
+            ToolStripMenuItem miDel = new ToolStripMenuItem("删除");
+            ToolStripMenuItem miRename = new ToolStripMenuItem("重命名");
+
+            miAdd.Click += (s, e) => AddNewSheet();
+            miDel.Click += (s, e) => DeleteCurrentSheet();
+            miRename.Click += (s, e) => RenameCurrentSheet();
+
+            tabMenu.Items.Add(miAdd);
+            tabMenu.Items.Add(miDel);
+            tabMenu.Items.Add(miRename);
+
+            bottomTabs.MouseUp += (s, e) =>
+            {
+                if (e.Button != MouseButtons.Right) return;
+
+                int idx = -1;
+                for (int i = 0; i < bottomTabs.TabPages.Count; i++)
+                {
+                    if (bottomTabs.GetTabRect(i).Contains(e.Location)) { idx = i; break; }
+                }
+                if (idx < 0) return;
+
+                TabPage page = bottomTabs.TabPages[idx];
+                bool isAddTab = page.Tag?.ToString() == "__ADD__";
+
+                if (!isAddTab && bottomTabs.SelectedTab != page)
+                    bottomTabs.SelectedTab = page;
+
+                miAdd.Visible = true;
+                miDel.Visible = !isAddTab;
+                miRename.Visible = !isAddTab;
+                miDel.Enabled = !isAddTab && bottomTabs.TabPages.Count > 2;
+                miRename.Enabled = !isAddTab;
+
+                tabMenu.Show(bottomTabs, e.Location);
+            };
+
+            // ===== 单元格右键菜单 =====
+            ContextMenuStrip cellMenu = new ContextMenuStrip();
+            ToolStripMenuItem miCheck = new ToolStripMenuItem("打钩（本列）");
+            ToolStripMenuItem miUncheck = new ToolStripMenuItem("取消打钩（本列）");
+            ToolStripMenuItem miCheckAll = new ToolStripMenuItem("全部打钩（所有勾选列）");
+            ToolStripMenuItem miUncheckAll = new ToolStripMenuItem("全部取消（所有勾选列）");
+            ToolStripSeparator sepCell = new ToolStripSeparator();
+            ToolStripMenuItem miDelRows = new ToolStripMenuItem("删除选中行");
+
+            miCheck.Click += (s, e) => SetCheckForSelection(true, false);
+            miUncheck.Click += (s, e) => SetCheckForSelection(false, false);
+            miCheckAll.Click += (s, e) => SetCheckForSelection(true, true);
+            miUncheckAll.Click += (s, e) => SetCheckForSelection(false, true);
+            miDelRows.Click += (s, e) => DeleteSelectedRows();
+
+            cellMenu.Items.Add(miCheck);
+            cellMenu.Items.Add(miUncheck);
+            cellMenu.Items.Add(miCheckAll);
+            cellMenu.Items.Add(miUncheckAll);
+            cellMenu.Items.Add(sepCell);
+            cellMenu.Items.Add(miDelRows);
+
+            dgv.CellMouseDown += (s, e) =>
+            {
+                if (e.Button != MouseButtons.Right || e.RowIndex < 0 || e.ColumnIndex < 0) return;
+
+                bool isCheckCol = dgv.Columns[e.ColumnIndex] is DataGridViewCheckBoxColumn;
+
+                if (!dgv.Rows[e.RowIndex].Selected)
+                {
+                    dgv.ClearSelection();
+                    dgv.Rows[e.RowIndex].Selected = true;
+                    dgv.CurrentCell = dgv.Rows[e.RowIndex].Cells[e.ColumnIndex];
+                }
+
+                miCheck.Visible = isCheckCol;
+                miUncheck.Visible = isCheckCol;
+                miCheckAll.Visible = isCheckCol;
+                miUncheckAll.Visible = isCheckCol;
+                sepCell.Visible = isCheckCol;
+
+                if (isCheckCol) checkMenuCol = e.ColumnIndex;
+
+                cellMenu.Show(dgv, dgv.PointToClient(Cursor.Position));
+            };
+
+            // ===== 表头右键菜单 =====
+            ContextMenuStrip headerMenu = new ContextMenuStrip();
+            ToolStripMenuItem miAsc = new ToolStripMenuItem("递增(&A)");
+            ToolStripMenuItem miDesc = new ToolStripMenuItem("递减(&D)");
+            ToolStripMenuItem miInsBefore = new ToolStripMenuItem("在此列前插入列");
+            ToolStripMenuItem miInsAfter = new ToolStripMenuItem("在此列后插入列");
+            ToolStripMenuItem miDelCol = new ToolStripMenuItem("删除此列");
+            ToolStripMenuItem miDelRowsH = new ToolStripMenuItem("删除选中行");
+
+            miAsc.Click += (s, e) => SortByColumn(headerMenuCol, true);
+            miDesc.Click += (s, e) => SortByColumn(headerMenuCol, false);
+            miInsBefore.Click += (s, e) => InsertColumnAt(headerMenuCol, true);
+            miInsAfter.Click += (s, e) => InsertColumnAt(headerMenuCol, false);
+            miDelCol.Click += (s, e) => DeleteColumn(headerMenuCol);
+            miDelRowsH.Click += (s, e) => DeleteSelectedRows();
+
+            headerMenu.Items.Add(miAsc);
+            headerMenu.Items.Add(miDesc);
+            headerMenu.Items.Add(new ToolStripSeparator());
+            headerMenu.Items.Add(miInsBefore);
+            headerMenu.Items.Add(miInsAfter);
+            headerMenu.Items.Add(miDelCol);
+            headerMenu.Items.Add(new ToolStripSeparator());
+            headerMenu.Items.Add(miDelRowsH);
+
+            dgv.CellMouseDown += (s, e) =>
+            {
+                if (e.Button != MouseButtons.Right || e.RowIndex != -1 || e.ColumnIndex < 0) return;
+
+                headerMenuCol = e.ColumnIndex;
+                bool isCheckCol = dgv.Columns[e.ColumnIndex] is DataGridViewCheckBoxColumn;
+
+                miAsc.Enabled = !isCheckCol;
+                miDesc.Enabled = !isCheckCol;
+                miDelCol.Enabled = dgv.Columns.Count > 1;
+
+                headerMenu.Show(dgv, dgv.PointToClient(Cursor.Position));
+            };
+
+            // ===== 多选后左键点勾选框：所有勾选列一起打钩 / 取消 =====
+            dgv.MouseDown += (s, e) =>
+            {
+                pendingCheckRows = null;
+
+                if (e.Button != MouseButtons.Left) return;
+
+                DataGridView.HitTestInfo hit = dgv.HitTest(e.X, e.Y);
+                if (hit.Type != DataGridViewHitTestType.Cell || hit.RowIndex < 0 || hit.ColumnIndex < 0) return;
+                if (!(dgv.Columns[hit.ColumnIndex] is DataGridViewCheckBoxColumn)) return;
+
+                if (dgv.SelectedRows.Count > 1)
+                    pendingCheckRows = dgv.SelectedRows.Cast<DataGridViewRow>()
+                                                       .Where(r => !r.IsNewRow)
+                                                       .Select(r => r.Index)
+                                                       .ToList();
+            };
+
+            dgv.CellContentClick += (s, e) =>
+            {
+                if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
+                if (!(dgv.Columns[e.ColumnIndex] is DataGridViewCheckBoxColumn)) return;
+
+                List<int> rows = pendingCheckRows;
+                pendingCheckRows = null;
+                if (rows == null || rows.Count <= 1) return;
+
+                int clickedRow = e.RowIndex;
+                int clickedCol = e.ColumnIndex;
+
+                BeginInvoke((Action)(() =>
+                {
+                    dgv.CommitEdit(DataGridViewDataErrorContexts.Commit);
+                    dgv.EndEdit();
+                    if (clickedRow >= dgv.Rows.Count) return;
+
+                    bool val = Convert.ToBoolean(dgv.Rows[clickedRow].Cells[clickedCol].Value ?? false);
+
+                    foreach (int r in rows)
+                    {
+                        if (r < 0 || r >= dgv.Rows.Count) continue;
+                        foreach (DataGridViewColumn c in dgv.Columns)
+                        {
+                            if (c is DataGridViewCheckBoxColumn)
+                                dgv.Rows[r].Cells[c.Index].Value = val;
+                        }
+                    }
+
+                    dgv.ClearSelection();
+                    foreach (int r in rows)
+                    {
+                        if (r >= 0 && r < dgv.Rows.Count)
+                            dgv.Rows[r].Selected = true;
+                    }
+
+                    MarkDirty();
+                    dgv.Invalidate();
+                }));
+            };
+
+            // ===== 布局 =====
+            Panel gridWrap = new Panel
+            {
+                Dock = DockStyle.Fill,
+                Padding = new Padding(1),
+                BackColor = Color.FromArgb(224, 230, 240)
+            };
+            gridWrap.Controls.Add(dgv);
+
+            Panel mainContainer = new Panel
+            {
+                Dock = DockStyle.Fill,
+                Padding = new Padding(12, 8, 12, 8),
+                BackColor = Color.FromArgb(243, 246, 251)
+            };
+            mainContainer.Controls.Add(gridWrap);
+            mainContainer.Controls.Add(bottomTabs);
+
+            this.Controls.Add(mainContainer);
+            mainContainer.BringToFront();
+
+            // ===== 加载项目 =====
+            LoadProjects();
+        }
+
+        // ===== 未保存标记 / 保存询问 =====
+        private void MarkDirty()
+        {
+            if (isLoadingSheet) return;
+            if (isDirty) return;
+            isDirty = true;
+            UpdateTitle();
+        }
+
+        private void UpdateTitle()
+        {
+            string t = Path.GetFileNameWithoutExtension(Application.ExecutablePath);
+            this.Text = isDirty ? t + " *" : t;
+        }
+
+        // 静默保存当前表
+        private bool SaveCurrentSheetSilently()
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(currentSheetName)) return true;
+                WriteSheetXlsx(GetSheetFile(currentSheetName));
+                isDirty = false;
+                UpdateTitle();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("保存失败：" + ex.Message);
+                return false;
+            }
+        }
+
+        // 切标签前自动保存上一个表
+        private void AutoSaveCurrentSheet()
+        {
+            if (isDirty) SaveCurrentSheetSilently();
+        }
+
+        // 离开前询问（返回 false 表示用户取消）
+        private bool TrySaveBeforeLeave(string actionName)
+        {
+            if (!isDirty) return true;
+
+            var r = MessageBox.Show(
+                $"当前表格有未保存的修改，是否先保存？\n（{actionName}）",
+                "保存确认", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+
+            if (r == DialogResult.Cancel) return false;
+            if (r == DialogResult.Yes) return SaveCurrentSheetSilently();
+            return true;
+        }
+
+        // ===== 项目相关 =====
+        private bool IsSpecialProjectItem(string s)
+            => s == ItemNewProject || s == ItemRenameProject || s == ItemDeleteProject;
+
+        private void LoadProjects()
+        {
+            if (!Directory.Exists(projectsRoot)) Directory.CreateDirectory(projectsRoot);
+
+            // 旧版数据迁移
+            var rootFiles = Directory.GetFiles(projectsRoot)
+                .Where(f => f.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase)
+                            || Path.GetFileName(f) == "sheet_order.txt")
+                .ToList();
+            if (rootFiles.Count > 0)
+            {
+                string legacy = Path.Combine(projectsRoot, "默认项目");
+                Directory.CreateDirectory(legacy);
+                foreach (var f in rootFiles)
+                {
+                    string dest = Path.Combine(legacy, Path.GetFileName(f));
+                    if (!File.Exists(dest)) File.Move(f, dest);
+                }
+            }
+
+            var dirs = Directory.GetDirectories(projectsRoot)
+                                .Select(Path.GetFileName)
+                                .Where(x => !string.IsNullOrWhiteSpace(x))
+                                .OrderBy(x => x)
+                                .ToList();
+            if (dirs.Count == 0)
+            {
+                Directory.CreateDirectory(Path.Combine(projectsRoot, "默认项目"));
+                dirs.Add("默认项目");
+            }
+
+            suppressProjectChange = true;
+            cboProject.Items.Clear();
+            foreach (var d in dirs) cboProject.Items.Add(d);
+            cboProject.Items.Add(ItemNewProject);
+            cboProject.Items.Add(ItemRenameProject);
+            cboProject.Items.Add(ItemDeleteProject);
+            cboProject.SelectedItem = dirs.Contains(currentProject) ? currentProject : dirs[0];
+            suppressProjectChange = false;
+
+            SwitchProject(cboProject.SelectedItem.ToString());
+        }
+
+        private void ProjectCombo_SelectedIndexChanged()
+        {
+            if (suppressProjectChange) return;
+
+            string sel = cboProject.SelectedItem?.ToString();
+            if (string.IsNullOrEmpty(sel)) return;
+
+            // 切换项目 / 新建 / 重命名 / 删除 前，先问是否保存
+            if (!TrySaveBeforeLeave("切换项目"))
+            {
+                RestoreProjectSelection();
+                return;
+            }
+
+            if (sel == ItemNewProject) { CreateNewProject(); return; }
+            if (sel == ItemRenameProject) { RenameProject(); return; }
+            if (sel == ItemDeleteProject) { DeleteProject(); return; }
+
+            SwitchProject(sel);
+        }
+
+        private void RestoreProjectSelection()
+        {
+            suppressProjectChange = true;
+            cboProject.SelectedItem = currentProject;
+            suppressProjectChange = false;
+        }
+
+        private void CreateNewProject()
+        {
+            string name = Prompt("请输入新项目名称：", "新建项目");
+            if (string.IsNullOrWhiteSpace(name)) { RestoreProjectSelection(); return; }
+            name = name.Trim();
+
+            if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            {
+                MessageBox.Show("名称包含非法字符！");
+                RestoreProjectSelection();
+                return;
+            }
+
+            if (Directory.Exists(Path.Combine(projectsRoot, name)))
+            {
+                MessageBox.Show("已有同名项目！");
+                RestoreProjectSelection();
+                return;
+            }
+
+            Directory.CreateDirectory(Path.Combine(projectsRoot, name));
+
+            suppressProjectChange = true;
+            cboProject.Items.Insert(cboProject.Items.Count - 3, name);
+            cboProject.SelectedItem = name;
+            suppressProjectChange = false;
+
+            SwitchProject(name);
+        }
+
+        private void RenameProject()
+        {
+            string oldName = currentProject;
+            string newName = Prompt("请输入新的项目名称：", oldName);
+            if (string.IsNullOrWhiteSpace(newName) || newName.Trim() == oldName)
+            {
+                RestoreProjectSelection();
+                return;
+            }
+            newName = newName.Trim();
+
+            if (newName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            {
+                MessageBox.Show("名称包含非法字符！");
+                RestoreProjectSelection();
+                return;
+            }
+
+            string oldDir = Path.Combine(projectsRoot, oldName);
+            string newDir = Path.Combine(projectsRoot, newName);
+
+            if (Directory.Exists(newDir))
+            {
+                MessageBox.Show("已有同名项目！");
+                RestoreProjectSelection();
+                return;
+            }
+
+            try
+            {
+                Directory.Move(oldDir, newDir);
+
+                suppressProjectChange = true;
+                int idx = cboProject.Items.IndexOf(oldName);
+                if (idx >= 0) cboProject.Items[idx] = newName;
+                cboProject.SelectedItem = newName;
+                suppressProjectChange = false;
+
+                currentProject = newName;
+                baseDir = newDir;
+                orderFile = Path.Combine(baseDir, "sheet_order.txt");
+
+                MessageBox.Show($"项目已重命名为【{newName}】");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("重命名失败：" + ex.Message);
+                RestoreProjectSelection();
+            }
+        }
+
+        private void DeleteProject()
+        {
+            string name = currentProject;
+            if (MessageBox.Show($"确定删除项目【{name}】及其中所有表格数据？\n此操作不可恢复！",
+                    "确认删除项目", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            {
+                RestoreProjectSelection();
+                return;
+            }
+
+            try
+            {
+                string dir = Path.Combine(projectsRoot, name);
+                if (Directory.Exists(dir)) Directory.Delete(dir, true);
+
+                suppressProjectChange = true;
+                int idx = cboProject.Items.IndexOf(name);
+                if (idx >= 0) cboProject.Items.RemoveAt(idx);
+                suppressProjectChange = false;
+
+                string next = null;
+                foreach (var it in cboProject.Items)
+                {
+                    string s = it.ToString();
+                    if (!IsSpecialProjectItem(s)) { next = s; break; }
+                }
+
+                if (next == null)
+                {
+                    Directory.CreateDirectory(Path.Combine(projectsRoot, "默认项目"));
+                    suppressProjectChange = true;
+                    cboProject.Items.Insert(0, "默认项目");
+                    cboProject.SelectedItem = "默认项目";
+                    suppressProjectChange = false;
+                    next = "默认项目";
+                }
+                else
+                {
+                    suppressProjectChange = true;
+                    cboProject.SelectedItem = next;
+                    suppressProjectChange = false;
+                }
+
+                SwitchProject(next);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("删除失败：" + ex.Message);
+                RestoreProjectSelection();
+            }
+        }
+
+        private void SwitchProject(string name)
+        {
+            currentProject = name;
+            baseDir = Path.Combine(projectsRoot, name);
+            orderFile = Path.Combine(baseDir, "sheet_order.txt");
+            if (!Directory.Exists(baseDir)) Directory.CreateDirectory(baseDir);
+
+            LoadAllSheets();
+        }
+
+        // ===== 按显示位置取列 =====
+        private DataGridViewColumn ColumnAtDisplayIndex(int disp)
+        {
+            foreach (DataGridViewColumn c in dgv.Columns)
+                if (c.DisplayIndex == disp) return c;
+            return null;
+        }
+
+        // ===== 列拖动 =====
+        private void Dgv_MouseDown(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+
+            DataGridView.HitTestInfo hit = dgv.HitTest(e.X, e.Y);
+            if (hit.Type != DataGridViewHitTestType.ColumnHeader || hit.ColumnIndex < 0) return;
+
+            Rectangle hdr = dgv.GetCellDisplayRectangle(hit.ColumnIndex, -1, true);
+            if (hdr.Width <= 0) return;
+            if (e.X >= hdr.Right - 5 || e.X <= hdr.Left + 3) return;
+
+            colDragIndex = hit.ColumnIndex;
+            colDragStart = e.Location;
+            isColDragging = false;
+        }
+
+        private void Dgv_MouseMove(object sender, MouseEventArgs e)
+        {
+            if (colDragIndex < 0) return;
+
+            if (e.Button != MouseButtons.Left)
+            {
+                EndColumnDrag();
+                return;
+            }
+
+            if (!isColDragging && Math.Abs(e.X - colDragStart.X) >= 5)
+                isColDragging = true;
+
+            if (!isColDragging) return;
+
+            DataGridView.HitTestInfo hit = dgv.HitTest(e.X, e.Y);
+            if (hit.ColumnIndex >= 0 && hit.Type != DataGridViewHitTestType.None && hit.ColumnIndex != colDragIndex)
+            {
+                DataGridViewColumn dragCol = dgv.Columns[colDragIndex];
+                DataGridViewColumn targetCol = dgv.Columns[hit.ColumnIndex];
+                if (dragCol.DisplayIndex != targetCol.DisplayIndex)
+                {
+                    dragCol.DisplayIndex = targetCol.DisplayIndex;
+                    MarkDirty();
+                    dgv.Invalidate();
+                }
+            }
+        }
+
+        private void Dgv_MouseUp(object sender, MouseEventArgs e)
+        {
+            if (colDragIndex >= 0) EndColumnDrag();
+        }
+
+        private void EndColumnDrag()
+        {
+            colDragIndex = -1;
+            isColDragging = false;
+            dgv.Invalidate();
+        }
+
+        // ===== 绘制 =====
+        private void Dgv_CellPainting(object sender, DataGridViewCellPaintingEventArgs e)
+        {
+            if (e.ColumnIndex < 0) return;
+
+            if (e.RowIndex == -1)
+            {
+                bool isDragged = isColDragging && e.ColumnIndex == colDragIndex;
+
+                Color bg = isDragged ? Color.FromArgb(215, 235, 255)
+                                     : dgv.ColumnHeadersDefaultCellStyle.BackColor;
+                Color fg = isDragged ? Color.Black
+                                     : dgv.ColumnHeadersDefaultCellStyle.ForeColor;
+
+                using (SolidBrush b = new SolidBrush(bg))
+                    e.Graphics.FillRectangle(b, e.CellBounds);
+
+                using (Pen sep = new Pen(Color.FromArgb(165, 190, 228)))
+                {
+                    e.Graphics.DrawLine(sep, e.CellBounds.Right - 1, e.CellBounds.Top + 8,
+                                             e.CellBounds.Right - 1, e.CellBounds.Bottom - 8);
+                    e.Graphics.DrawLine(sep, e.CellBounds.Left, e.CellBounds.Bottom - 1,
+                                             e.CellBounds.Right, e.CellBounds.Bottom - 1);
+                }
+
+                if (isDragged)
+                {
+                    using (Pen p = new Pen(Color.FromArgb(90, 150, 230), 2))
+                        e.Graphics.DrawRectangle(p, e.CellBounds.X + 1, e.CellBounds.Y + 1,
+                                                    e.CellBounds.Width - 3, e.CellBounds.Height - 3);
+
+                    Rectangle textRect = new Rectangle(e.CellBounds.X, e.CellBounds.Y,
+                                                       Math.Max(0, e.CellBounds.Width - 14), e.CellBounds.Height);
+                    TextRenderer.DrawText(e.Graphics, Convert.ToString(e.FormattedValue) ?? "",
+                        e.CellStyle.Font, textRect, fg,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+
+                    int ax = e.CellBounds.Right - 14;
+                    int ay = e.CellBounds.Top + e.CellBounds.Height / 2 - 2;
+                    using (SolidBrush ab = new SolidBrush(Color.FromArgb(60, 110, 200)))
+                        e.Graphics.FillPolygon(ab, new Point[] {
+                            new Point(ax, ay), new Point(ax + 8, ay), new Point(ax + 4, ay + 5)
+                        });
+                }
+                else
+                {
+                    TextRenderer.DrawText(e.Graphics, Convert.ToString(e.FormattedValue) ?? "",
+                        e.CellStyle.Font, e.CellBounds, fg,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                }
+
+                e.Handled = true;
+                return;
+            }
+
+            bool isCheck = dgv.Columns[e.ColumnIndex] is DataGridViewCheckBoxColumn;
+
+            int disp = dgv.Columns[e.ColumnIndex].DisplayIndex;
+            DataGridViewColumn nextCol = ColumnAtDisplayIndex(disp + 1);
+            bool nextIsText = nextCol != null && !(nextCol is DataGridViewCheckBoxColumn);
+
+            e.Paint(e.ClipBounds, DataGridViewPaintParts.All);
+
+            if (!isCheck || nextIsText)
+            {
+                using (Pen v = new Pen(Color.FromArgb(208, 218, 234)))
+                    e.Graphics.DrawLine(v, e.CellBounds.Right - 1, e.CellBounds.Top,
+                                           e.CellBounds.Right - 1, e.CellBounds.Bottom - 1);
+            }
+
+            e.Handled = true;
+        }
+
+        // ===== 底部标签绘制 =====
+        private void BottomTabControl_DrawItem(object sender, DrawItemEventArgs e)
+        {
+            TabPage page = bottomTabs.TabPages[e.Index];
+            Rectangle rect = bottomTabs.GetTabRect(e.Index);
+            bool isSelected = (bottomTabs.SelectedIndex == e.Index);
+            bool isDraggingCurrent = (isDragging && e.Index == dragTabIndex);
+
+            Color back = Color.FromArgb(237, 242, 250);
+            Color fore = Color.FromArgb(92, 104, 128);
+            if (isSelected) { back = Color.White; fore = Color.FromArgb(50, 110, 235); }
+            if (isDraggingCurrent) { back = Color.FromArgb(215, 235, 255); fore = Color.FromArgb(30, 70, 150); }
+
+            using (SolidBrush b = new SolidBrush(back)) e.Graphics.FillRectangle(b, rect);
+
+            using (Pen borderPen = new Pen(
+                       isDraggingCurrent ? Color.FromArgb(90, 150, 230) : Color.FromArgb(220, 226, 236),
+                       isDraggingCurrent ? 2f : 1f))
+                e.Graphics.DrawRectangle(borderPen, rect.X + 1, rect.Y + 1, rect.Width - 3, rect.Height - 3);
+
+            if (isSelected)
+            {
+                using (SolidBrush accent = new SolidBrush(Color.FromArgb(50, 110, 235)))
+                    e.Graphics.FillRectangle(accent, rect.X, rect.Y, rect.Width, 3);
+            }
+
+            TextRenderer.DrawText(e.Graphics, page.Text, bottomTabs.Font, rect, fore,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+
+        private void Dgv_CellClick(object sender, DataGridViewCellEventArgs e)
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
+            string colName = dgv.Columns[e.ColumnIndex].Name;
+            if (colName == "PublishDate" || dgv.Columns[e.ColumnIndex].HeaderText.Contains("日期"))
+                ShowDatePicker(e.RowIndex, e.ColumnIndex);
+        }
+
+        // ===== 日期弹窗 =====
+        private void ShowDatePicker(int rowIndex, int colIndex)
+        {
+            if (datePopup != null && !datePopup.IsDisposed)
+            {
+                datePopup.Close();
+                datePopup = null;
+            }
+
+            Rectangle cellRect = dgv.GetCellDisplayRectangle(colIndex, rowIndex, false);
+            DateTime currentDate = DateTime.Today;
+            string existing = dgv.Rows[rowIndex].Cells[colIndex].Value?.ToString() ?? "";
+            if (DateTime.TryParse(existing, out DateTime parsed)) currentDate = parsed;
+
+            Form popup = new Form();
+            datePopup = popup;
+
+            popup.FormBorderStyle = FormBorderStyle.None;
+            popup.StartPosition = FormStartPosition.Manual;
+            popup.ShowInTaskbar = false;
+            popup.TopMost = true;
+            popup.Size = new Size(230, 190);
+
+            DateTimePicker dtp = new DateTimePicker { Format = DateTimePickerFormat.Short, Value = currentDate, Dock = DockStyle.Top, Font = new Font("微软雅黑", 10F) };
+            Button btnClear = new Button { Text = "清空日期", Dock = DockStyle.Bottom, Height = 28 };
+            Button btnOk = new Button { Text = "确定选择", Dock = DockStyle.Bottom, Height = 30 };
+
+            btnClear.Click += (s, ev) =>
+            {
+                dgv.Rows[rowIndex].Cells[colIndex].Value = "";
+                MarkDirty();
+                popup.Close();
+            };
+            btnOk.Click += (s, ev) =>
+            {
+                dgv.Rows[rowIndex].Cells[colIndex].Value = dtp.Value.ToString("yyyy-MM-dd");
+                MarkDirty();
+                popup.Close();
+            };
+            dtp.ValueChanged += (s, ev) =>
+            {
+                dgv.Rows[rowIndex].Cells[colIndex].Value = dtp.Value.ToString("yyyy-MM-dd");
+                MarkDirty();
+            };
+
+            popup.Controls.Add(btnOk);
+            popup.Controls.Add(btnClear);
+            popup.Controls.Add(dtp);
+
+            popup.Location = dgv.PointToScreen(new Point(cellRect.Left, cellRect.Bottom));
+
+            popup.Shown += (s, ev) =>
+            {
+                dtp.Focus();
+                SendKeys.Send("{F4}");
+            };
+
+            popup.Deactivate += (s, ev) => popup.Close();
+
+            popup.KeyPreview = true;
+            popup.KeyDown += (s, ev) => { if (ev.KeyCode == Keys.Escape) popup.Close(); };
+
+            popup.FormClosed += (s, ev) => { if (datePopup == popup) datePopup = null; };
+
+            popup.Show(this);
+            popup.Activate();
+        }
+
+        private void BottomTabControl_MouseDown(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            for (int i = 0; i < bottomTabs.TabPages.Count; i++)
+            {
+                if (bottomTabs.TabPages[i].Tag?.ToString() == "__ADD__") continue;
+                if (bottomTabs.GetTabRect(i).Contains(e.Location))
+                {
+                    dragTabIndex = i;
+                    dragStartPoint = e.Location;
+                    isDragging = false;
+                    bottomTabs.Invalidate();
+                    break;
+                }
+            }
+        }
+
+        private void BottomTabControl_MouseMove(object sender, MouseEventArgs e)
+        {
+            if (dragTabIndex < 0 || e.Button != MouseButtons.Left) return;
+            if (!isDragging && Math.Abs(e.X - dragStartPoint.X) > 8)
+            {
+                isDragging = true;
+                bottomTabs.Invalidate();
+            }
+            if (isDragging)
+            {
+                int targetIndex = -1;
+                for (int i = 0; i < bottomTabs.TabPages.Count; i++)
+                {
+                    if (bottomTabs.TabPages[i].Tag?.ToString() == "__ADD__") continue;
+                    if (bottomTabs.GetTabRect(i).Contains(e.Location)) { targetIndex = i; break; }
+                }
+                if (targetIndex >= 0 && targetIndex != dragTabIndex)
+                {
+                    TabPage selectedPage = bottomTabs.SelectedTab;
+                    TabPage movedPage = bottomTabs.TabPages[dragTabIndex];
+
+                    suppressTabLoad = true;
+                    bottomTabs.TabPages.RemoveAt(dragTabIndex);
+                    bottomTabs.TabPages.Insert(targetIndex, movedPage);
+                    bottomTabs.SelectedTab = selectedPage;
+                    suppressTabLoad = false;
+
+                    dragTabIndex = targetIndex;
+                    lastValidTabIndex = bottomTabs.SelectedIndex;
+                    SaveSheetOrder();
+                }
+                bottomTabs.Invalidate();
+            }
+        }
+
+        private void BottomTabControl_MouseUp(object sender, MouseEventArgs e)
+        {
+            dragTabIndex = -1;
+            isDragging = false;
+            bottomTabs.Invalidate();
+        }
+
+        private void SaveSheetOrder()
+        {
+            try
+            {
+                List<string> names = new List<string>();
+                foreach (TabPage tp in bottomTabs.TabPages)
+                    if (tp.Tag?.ToString() != "__ADD__") names.Add(tp.Text);
+                File.WriteAllLines(orderFile, names, Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        // ===== Excel 存取 =====
+        private string GetSheetFile(string sheetName)
+        {
+            if (!Directory.Exists(baseDir)) Directory.CreateDirectory(baseDir);
+            return Path.Combine(baseDir, sheetName + ".xlsx");
+        }
+
+        private void WriteSheetXlsx(string path)
+        {
+            dgv.EndEdit();
+            var cols = ColumnsInDisplayOrder().ToList();
+
+            using (var wb = new XLWorkbook())
+            {
+                var ws = wb.Worksheets.Add("数据");
+                for (int i = 0; i < cols.Count; i++)
+                {
+                    var hc = ws.Cell(1, i + 1);
+                    hc.Value = cols[i].HeaderText;
+                    hc.Style.Font.Bold = true;
+                }
+
+                int r = 2;
+                foreach (DataGridViewRow row in dgv.Rows)
+                {
+                    if (row.IsNewRow) continue;
+                    for (int i = 0; i < cols.Count; i++)
+                    {
+                        var col = cols[i];
+                        if (col is DataGridViewCheckBoxColumn)
+                            ws.Cell(r, i + 1).Value = Convert.ToBoolean(row.Cells[col.Name].Value ?? false);
+                        else
+                            ws.Cell(r, i + 1).Value = row.Cells[col.Name].Value?.ToString() ?? "";
+                    }
+                    r++;
+                }
+
+                var meta = wb.Worksheets.Add("_meta");
+                for (int i = 0; i < cols.Count; i++)
+                {
+                    meta.Cell(i + 1, 1).Value = cols[i].Name;
+                    meta.Cell(i + 1, 2).Value = cols[i].HeaderText;
+                    meta.Cell(i + 1, 3).Value = cols[i] is DataGridViewCheckBoxColumn ? 1 : 0;
+                    meta.Cell(i + 1, 4).Value = cols[i].Width;
+                }
+                meta.Visibility = XLWorksheetVisibility.VeryHidden;
+
+                wb.SaveAs(path);
+            }
+        }
+
+        private bool ReadSheetXlsx(string path)
+        {
+            using (var wb = new XLWorkbook(path))
+            {
+                if (!wb.Worksheets.Contains("数据")) return false;
+
+                var ws = wb.Worksheet("数据");
+                dgv.Columns.Clear();
+                dgv.Rows.Clear();
+
+                if (wb.Worksheets.Contains("_meta"))
+                {
+                    var meta = wb.Worksheet("_meta");
+                    int r = 1;
+                    while (!meta.Cell(r, 1).IsEmpty())
+                    {
+                        string name = meta.Cell(r, 1).GetString();
+                        string header = meta.Cell(r, 2).GetString();
+                        bool isCheck = meta.Cell(r, 3).GetValue<int>() == 1;
+                        int w = meta.Cell(r, 4).GetValue<int>();
+                        AddColDef(name, header, isCheck, w);
+                        r++;
+                    }
+                }
+
+                if (dgv.Columns.Count == 0)
+                {
+                    int lastCol = ws.LastColumnUsed()?.ColumnNumber() ?? 0;
+                    for (int c = 1; c <= lastCol; c++)
+                    {
+                        string header = ws.Cell(1, c).GetString();
+                        if (string.IsNullOrWhiteSpace(header)) header = "列" + c;
+                        AddColDef("Xls_" + c, header, false, 120);
+                    }
+                }
+
+                if (dgv.Columns.Count == 0) return false;
+
+                int lastRow = ws.LastRowUsed()?.RowNumber() ?? 1;
+                for (int r = 2; r <= lastRow; r++)
+                {
+                    List<object> vals = new List<object>();
+                    for (int c = 0; c < dgv.Columns.Count; c++)
+                    {
+                        var cell = ws.Cell(r, c + 1);
+                        if (dgv.Columns[c] is DataGridViewCheckBoxColumn)
+                        {
+                            bool b;
+                            if (cell.DataType == XLDataType.Boolean) b = cell.GetBoolean();
+                            else
+                            {
+                                string s = (cell.IsEmpty() ? "" : cell.GetFormattedString()).Trim();
+                                b = s.Equals("True", StringComparison.OrdinalIgnoreCase) || s == "1" || s == "√" || s == "是";
+                            }
+                            vals.Add(b);
+                        }
+                        else
+                        {
+                            vals.Add(cell.IsEmpty() ? "" : cell.GetFormattedString());
+                        }
+                    }
+                    dgv.Rows.Add(vals.ToArray());
+                }
+
+                return true;
+            }
+        }
+
+        private void LoadAllSheets()
+        {
+            bottomTabs.TabPages.Clear();
+
+            string[] defaultSheets = { "A", "B", "C", "D", "E" };
+
+            List<string> sheetNames = new List<string>();
+            if (File.Exists(orderFile))
+                sheetNames = File.ReadAllLines(orderFile, Encoding.UTF8).Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+
+            if (sheetNames.Count == 0) sheetNames = defaultSheets.ToList();
+            if (!Directory.Exists(baseDir)) Directory.CreateDirectory(baseDir);
+
+            foreach (var file in Directory.GetFiles(baseDir, "*.xlsx"))
+            {
+                string name = Path.GetFileNameWithoutExtension(file);
+                if (!sheetNames.Contains(name)) sheetNames.Add(name);
+            }
+
+            foreach (var name in sheetNames) CreateSheetTab(name);
+
+            TabPage addTab = new TabPage("  +  ") { Tag = "__ADD__" };
+            bottomTabs.TabPages.Add(addTab);
+
+            if (bottomTabs.TabPages.Count > 1)
+            {
+                bottomTabs.SelectedIndex = 0;
+                lastValidTabIndex = 0;
+                LoadSheetIntoGrid(bottomTabs.TabPages[0].Text);
+            }
+        }
+
+        private void CreateSheetTab(string name)
+        {
+            TabPage tp = new TabPage(name) { Tag = "SHEET" };
+            int addIdx = bottomTabs.TabPages.Count;
+            if (addIdx > 0 && bottomTabs.TabPages[addIdx - 1].Tag?.ToString() == "__ADD__") addIdx--;
+            bottomTabs.TabPages.Insert(addIdx, tp);
+        }
+
+        private void LoadSheetIntoGrid(string sheetName)
+        {
+            if (isLoadingSheet) return;
+            isLoadingSheet = true;
+            currentSheetName = sheetName;
+
+            try
+            {
+                string path = GetSheetFile(sheetName);
+                bool ok = false;
+                if (File.Exists(path))
+                {
+                    try { ok = ReadSheetXlsx(path); }
+                    catch { ok = false; }
+                }
+
+                if (!ok)
+                {
+                    dgv.Columns.Clear();
+                    SetupDefaultColumns();
+                    dgv.Rows.Clear();
+                    for (int i = 0; i < 30; i++) AddNewRow();
+                }
+            }
+            finally
+            {
+                isLoadingSheet = false;
+                isDirty = false;
+                UpdateTitle();
+            }
+        }
+
+        private void SaveCurrentSheet()
+        {
+            string name = bottomTabs.SelectedTab?.Text ?? "默认表";
+            string path = GetSheetFile(name);
+            try
+            {
+                WriteSheetXlsx(path);
+                isDirty = false;
+                UpdateTitle();
+                MessageBox.Show($"当前工作表【{name}】保存成功！\n{path}");
+            }
+            catch (Exception ex) { MessageBox.Show("保存失败：" + ex.Message); }
+        }
+
+        private void ExportExcel()
+        {
+            using (SaveFileDialog sfd = new SaveFileDialog { Filter = "Excel 工作簿|*.xlsx", FileName = (bottomTabs.SelectedTab?.Text ?? "导出") + ".xlsx" })
+            {
+                if (sfd.ShowDialog() != DialogResult.OK) return;
+                try
+                {
+                    WriteSheetXlsx(sfd.FileName);
+                    MessageBox.Show("导出 Excel 成功！");
+                }
+                catch (Exception ex) { MessageBox.Show("导出失败：" + ex.Message); }
+            }
+        }
+
+        private void ImportExcel()
+        {
+            using (OpenFileDialog ofd = new OpenFileDialog { Filter = "Excel 工作簿|*.xlsx", Title = "导入 Excel" })
+            {
+                if (ofd.ShowDialog() != DialogResult.OK) return;
+                try
+                {
+                    dgv.EndEdit();
+                    bool ok = ReadSheetXlsx(ofd.FileName);
+                    if (!ok) { MessageBox.Show("这个 Excel 里没有可读的数据表！"); return; }
+
+                    string name = bottomTabs.SelectedTab?.Text;
+                    if (!string.IsNullOrEmpty(name)) WriteSheetXlsx(GetSheetFile(name));
+
+                    isDirty = false;
+                    UpdateTitle();
+                    dgv.Invalidate();
+                    MessageBox.Show($"导入完成，共 {dgv.Rows.Count} 行。");
+                }
+                catch (Exception ex) { MessageBox.Show("导入失败：" + ex.Message); }
+            }
+        }
+
+        // ===== 默认列 =====
+        private void SetupDefaultColumns()
+        {
+            dgv.Columns.Clear();
+            AddColDef("Category", "分类", false, 160);
+            AddColDef("Index", "序号", false, 60);
+            AddColDef("VideoName", "视频名称", false, 350);
+            AddColDef("IsProduced", "制作完成", true, 75);
+            AddColDef("IsPublished", "发布", true, 60);
+            AddColDef("XHS", "小红书", true, 65);
+            AddColDef("Bili", "B站", true, 60);
+            AddColDef("VideoAccount", "视频号", true, 65);
+            AddColDef("OfficialAccount", "公众号", true, 65);
+            AddColDef("PublishDate", "发布日期", false, 100);
+        }
+
+        private void AddColDef(string name, string header, bool isCheckBox, int width)
+        {
+            DataGridViewColumn col = isCheckBox ? (DataGridViewColumn)new DataGridViewCheckBoxColumn() : new DataGridViewTextBoxColumn();
+            col.Name = name;
+            col.HeaderText = header;
+            col.Width = width;
+            col.SortMode = DataGridViewColumnSortMode.NotSortable;
+            col.DefaultCellStyle.Font = new Font("微软雅黑", 9F);
+            col.DefaultCellStyle.Alignment = (isCheckBox || name == "Index" || name == "PublishDate")
+                ? DataGridViewContentAlignment.MiddleCenter : DataGridViewContentAlignment.MiddleLeft;
+            dgv.Columns.Add(col);
+        }
+
+        private void AddNewColumn()
+        {
+            string colName = Prompt("请输入新列的标题（例如：抖音）：", "新增列");
+            if (string.IsNullOrWhiteSpace(colName)) return;
+            var dr = MessageBox.Show("这一列要作为【勾选框】吗？\n是=勾选框\n否=普通文字列", "列类型", MessageBoxButtons.YesNoCancel);
+            if (dr == DialogResult.Cancel) return;
+            bool isCheck = (dr == DialogResult.Yes);
+            string internalName = "Col_" + DateTime.Now.Ticks;
+            AddColDef(internalName, colName, isCheck, isCheck ? 70 : 110);
+            foreach (DataGridViewRow row in dgv.Rows)
+                row.Cells[internalName].Value = isCheck ? (object)false : "";
+            MarkDirty();
+        }
+
+        private void RenameColumn()
+        {
+            if (dgv.CurrentCell == null) { MessageBox.Show("请先点击任意一个单元格选中该列！"); return; }
+            int colIndex = dgv.CurrentCell.ColumnIndex;
+            string newHeader = Prompt("请输入新的列名：", dgv.Columns[colIndex].HeaderText);
+            if (!string.IsNullOrWhiteSpace(newHeader))
+            {
+                dgv.Columns[colIndex].HeaderText = newHeader;
+                MarkDirty();
+            }
+        }
+
+        private string Prompt(string text, string title)
+        {
+            using (Form prompt = new Form { Width = 400, Height = 160, Text = title, StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog })
+            {
+                Label lbl = new Label { Left = 20, Top = 20, Text = text, AutoSize = true };
+                TextBox txt = new TextBox { Left = 20, Top = 45, Width = 340 };
+                Button btnOk = new Button { Text = "确定", Left = 200, Width = 80, Top = 80, DialogResult = DialogResult.OK };
+                Button btnCancel = new Button { Text = "取消", Left = 280, Width = 80, Top = 80, DialogResult = DialogResult.Cancel };
+                prompt.Controls.AddRange(new Control[] { lbl, txt, btnOk, btnCancel });
+                prompt.AcceptButton = btnOk; prompt.CancelButton = btnCancel;
+                return prompt.ShowDialog() == DialogResult.OK ? txt.Text.Trim() : "";
+            }
+        }
+
+        private void AddNewRow()
+        {
+            List<object> values = new List<object>();
+            foreach (DataGridViewColumn col in dgv.Columns)
+            {
+                if (col is DataGridViewCheckBoxColumn) values.Add(false);
+                else values.Add("");
+            }
+            dgv.Rows.Add(values.ToArray());
+            MarkDirty();
+        }
+
+        private void DeleteSelectedRows()
+        {
+            if (dgv.SelectedRows.Count == 0) { MessageBox.Show("请先选中要删除的行！"); return; }
+
+            dgv.EndEdit();
+            var rows = dgv.SelectedRows.Cast<DataGridViewRow>()
+                                      .Where(r => !r.IsNewRow)
+                                      .OrderByDescending(r => r.Index)
+                                      .ToList();
+            foreach (var row in rows) dgv.Rows.Remove(row);
+            MarkDirty();
+        }
+
+        private void SetCheckForSelection(bool value, bool allColumns = false)
+        {
+            if (dgv.SelectedRows.Count == 0) return;
+
+            if (!allColumns)
+            {
+                if (checkMenuCol < 0 || checkMenuCol >= dgv.Columns.Count) return;
+                if (!(dgv.Columns[checkMenuCol] is DataGridViewCheckBoxColumn)) return;
+            }
+
+            dgv.EndEdit();
+            foreach (DataGridViewRow row in dgv.SelectedRows)
+            {
+                if (row.IsNewRow) continue;
+
+                if (allColumns)
+                {
+                    foreach (DataGridViewColumn c in dgv.Columns)
+                        if (c is DataGridViewCheckBoxColumn)
+                            row.Cells[c.Index].Value = value;
+                }
+                else
+                {
+                    row.Cells[checkMenuCol].Value = value;
+                }
+            }
+            MarkDirty();
+            dgv.Invalidate();
+        }
+
+        private void InsertColumnAt(int colIndex, bool before)
+        {
+            if (colIndex < 0 || colIndex >= dgv.Columns.Count) return;
+
+            int targetDisplay = dgv.Columns[colIndex].DisplayIndex + (before ? 0 : 1);
+
+            string colName = Prompt("请输入新列的标题（例如：抖音）：", before ? "在前插入列" : "在后插入列");
+            if (string.IsNullOrWhiteSpace(colName)) return;
+
+            var dr = MessageBox.Show("这一列要作为【勾选框】吗？\n是=勾选框\n否=普通文字列", "列类型", MessageBoxButtons.YesNoCancel);
+            if (dr == DialogResult.Cancel) return;
+            bool isCheck = (dr == DialogResult.Yes);
+
+            string internalName = "Col_" + DateTime.Now.Ticks;
+            AddColDef(internalName, colName, isCheck, isCheck ? 70 : 110);
+
+            DataGridViewColumn newCol = dgv.Columns[internalName];
+            int maxIdx = dgv.Columns.Count - 1;
+            newCol.DisplayIndex = Math.Max(0, Math.Min(maxIdx, targetDisplay));
+
+            foreach (DataGridViewRow row in dgv.Rows)
+                row.Cells[internalName].Value = isCheck ? (object)false : "";
+
+            MarkDirty();
+            dgv.Invalidate();
+        }
+
+        private void DeleteColumn(int colIndex)
+        {
+            if (colIndex < 0 || colIndex >= dgv.Columns.Count) return;
+            if (dgv.Columns.Count <= 1) { MessageBox.Show("至少保留一列！"); return; }
+
+            string header = dgv.Columns[colIndex].HeaderText;
+            if (MessageBox.Show($"确定删除列【{header}】？", "确认", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+
+            dgv.EndEdit();
+            dgv.Columns.RemoveAt(colIndex);
+            MarkDirty();
+            dgv.Invalidate();
+        }
+
+        private void SortByColumn(int colIndex, bool ascending)
+        {
+            if (colIndex < 0 || colIndex >= dgv.Columns.Count) return;
+            if (dgv.Columns[colIndex] is DataGridViewCheckBoxColumn) return;
+
+            dgv.EndEdit();
+
+            int n = dgv.Columns.Count;
+            List<object[]> rows = new List<object[]>();
+            foreach (DataGridViewRow r in dgv.Rows)
+            {
+                if (r.IsNewRow) continue;
+                object[] vals = new object[n];
+                for (int i = 0; i < n; i++)
+                    vals[i] = r.Cells[i].Value;
+                rows.Add(vals);
+            }
+            if (rows.Count == 0) return;
+
+            bool allNum = true, allDate = true, hasValue = false;
+            foreach (var v in rows)
+            {
+                string s = (Convert.ToString(v[colIndex]) ?? "").Trim();
+                if (s == "") continue;
+                hasValue = true;
+                double d;
+                if (!double.TryParse(s, out d)) allNum = false;
+                DateTime t;
+                if (!DateTime.TryParse(s, out t)) allDate = false;
+            }
+            int kind = !hasValue ? 0 : (allNum ? 1 : (allDate ? 2 : 0));
+
+            Func<object[], object> keyOf = v =>
+            {
+                string s = (Convert.ToString(v[colIndex]) ?? "").Trim();
+                if (s == "") return null;
+                if (kind == 1) { double d; return double.TryParse(s, out d) ? (object)d : null; }
+                if (kind == 2) { DateTime t; return DateTime.TryParse(s, out t) ? (object)t : null; }
+                return s;
+            };
+
+            Comparer<object> cmp = Comparer<object>.Create((x, y) =>
+            {
+                if (x == null && y == null) return 0;
+                if (x == null) return 1;
+                if (y == null) return -1;
+                int r = (kind == 0)
+                    ? string.Compare(x.ToString(), y.ToString(), StringComparison.CurrentCultureIgnoreCase)
+                    : ((IComparable)x).CompareTo(y);
+                return ascending ? r : -r;
+            });
+
+            var sorted = rows
+                .OrderBy(v => keyOf(v) == null ? 1 : 0)
+                .ThenBy(v => keyOf(v), cmp)
+                .ToList();
+
+            dgv.Rows.Clear();
+            foreach (var v in sorted) dgv.Rows.Add(v);
+
+            MarkDirty();
+            dgv.Invalidate();
+        }
+
+        private void ResetCurrentTemplate()
+        {
+            if (MessageBox.Show("确定要重置当前表吗？\n当前表的所有内容都会被清空为 30 行空白！",
+                    "确认重置", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                return;
+
+            SetupDefaultColumns();
+            dgv.Rows.Clear();
+            for (int i = 0; i < 30; i++) AddNewRow();
+            MarkDirty();
+            MessageBox.Show("已重置当前表为 30 行空白表格，发布日期已留空！");
+        }
+
+        private IEnumerable<DataGridViewColumn> ColumnsInDisplayOrder()
+            => dgv.Columns.Cast<DataGridViewColumn>().OrderBy(c => c.DisplayIndex);
+
+        private void AddNewSheet()
+        {
+            string name = Prompt("请输入新工作表名称：", "新建工作表");
+            if (string.IsNullOrWhiteSpace(name)) return;
+            if (bottomTabs.TabPages.Cast<TabPage>().Any(tp => tp.Text == name)) { MessageBox.Show("已有同名工作表！"); return; }
+
+            if (!SaveCurrentSheetSilently()) return;   // 先把当前表保存
+
+            int addIdx = bottomTabs.TabPages.Count - 1;
+            TabPage newTab = new TabPage(name) { Tag = "SHEET" };
+            bottomTabs.TabPages.Insert(addIdx, newTab);
+
+            bottomTabs.SelectedTab = newTab;
+            lastValidTabIndex = bottomTabs.SelectedIndex;
+            SetupDefaultColumns();
+            dgv.Rows.Clear();
+            for (int i = 0; i < 30; i++) AddNewRow();
+            isDirty = false;
+            UpdateTitle();
+            SaveSheetOrder();
+        }
+
+        private void RenameCurrentSheet()
+        {
+            if (bottomTabs.SelectedTab == null || bottomTabs.SelectedTab.Tag?.ToString() == "__ADD__") return;
+            string oldName = bottomTabs.SelectedTab.Text;
+            string newName = Prompt("请输入新的工作表名称：", oldName);
+            if (string.IsNullOrWhiteSpace(newName) || newName == oldName) return;
+
+            try
+            {
+                WriteSheetXlsx(GetSheetFile(oldName));
+                string oldFile = GetSheetFile(oldName), newFile = GetSheetFile(newName);
+                if (File.Exists(oldFile) && !File.Exists(newFile)) File.Move(oldFile, newFile);
+                bottomTabs.SelectedTab.Text = newName;
+                currentSheetName = newName;
+                isDirty = false;
+                UpdateTitle();
+                SaveSheetOrder();
+            }
+            catch (Exception ex) { MessageBox.Show("重命名失败：" + ex.Message); }
+        }
+
+        private void DeleteCurrentSheet()
+        {
+            if (bottomTabs.TabPages.Count <= 2) { MessageBox.Show("至少保留一个工作表！"); return; }
+            if (bottomTabs.SelectedTab == null || bottomTabs.SelectedTab.Tag?.ToString() == "__ADD__") return;
+            string name = bottomTabs.SelectedTab.Text;
+            if (MessageBox.Show($"确定删除工作表【{name}】及数据？", "确认", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+
+            try
+            {
+                string file = GetSheetFile(name);
+                if (File.Exists(file)) File.Delete(file);
+
+                int idx = bottomTabs.SelectedIndex;
+                bottomTabs.TabPages.RemoveAt(idx);
+                bottomTabs.SelectedIndex = idx > 0 ? idx - 1 : 0;
+                lastValidTabIndex = bottomTabs.SelectedIndex;
+                isDirty = false;
+                UpdateTitle();
+                SaveSheetOrder();
+            }
+            catch (Exception ex) { MessageBox.Show("删除失败：" + ex.Message); }
+        }
+    }
+}

@@ -1,0 +1,9 @@
+.vs/
+bin/
+obj/
+packages/
+publish/
+*.user
+*.suo
+*.pdb
+*.vsidx
