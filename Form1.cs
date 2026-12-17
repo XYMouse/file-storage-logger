@@ -337,14 +337,15 @@ namespace 视频内容制作与多平台发布进度管理表
             LoadSystemFontsToCombo();
             cboFontName.Text = "微软雅黑";
 
-            cboFontName.SelectionChangeCommitted += (s, e) =>
+            cboFontName.SelectedIndexChanged += (s, e) =>
             {
-                if ((cboFontName.SelectedItem as string) == ItemAddFont)
-                {
-                    AddUserFontFromPrompt();
-                    return;
-                }
-                ApplyFontNameFromBar();
+                if (syncingFormatBar) return;
+                if (cboFontName.SelectedIndex < 0) return;
+
+                string item = cboFontName.SelectedItem as string;
+                if (item == ItemAddFont) { AddUserFontFromPrompt(); return; }
+
+                ApplyFontNameValue(item);
             };
             cboFontName.KeyDown += (s, e) =>
             {
@@ -368,7 +369,16 @@ namespace 视频内容制作与多平台发布进度管理表
                 "8", "9", "10", "11", "12", "14", "16", "18", "20", "24", "28", "36"
             });
             cboFontSize.Text = "9";
-            cboFontSize.SelectionChangeCommitted += (s, e) => ApplyFontSizeFromBar();
+            cboFontSize.SelectedIndexChanged += (s, e) =>
+            {
+                if (syncingFormatBar) return;
+                if (cboFontSize.SelectedIndex < 0) return;
+
+                float sz;
+                if (cboFontSize.SelectedItem != null
+                    && float.TryParse(cboFontSize.SelectedItem.ToString(), out sz) && sz > 0)
+                    ApplyToSelection(f => f.FontSize = sz);
+            };
             cboFontSize.KeyDown += (s, e) =>
             {
                 if (e.KeyCode == Keys.Enter)
@@ -1028,6 +1038,23 @@ namespace 视频内容制作与多平台发布进度管理表
             UpdateFormatBarFromSelection();
         }
 
+        // 直接用字体名（来自下拉列表）套用
+        private void ApplyFontNameValue(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return;
+            name = name.Trim();
+
+            string realName = FindInstalledFontName(name);
+            if (realName == null) { UpdateFormatBarFromSelection(); return; }
+
+            syncingFormatBar = true;
+            cboFontName.Text = realName;
+            syncingFormatBar = false;
+
+            ApplyToSelection(f => f.FontName = realName);
+        }
+
+        // 手动输入字体名回车时用（带校验）
         private void ApplyFontNameFromBar()
         {
             if (syncingFormatBar) return;
@@ -1045,11 +1072,7 @@ namespace 视频内容制作与多平台发布进度管理表
                 return;
             }
 
-            syncingFormatBar = true;
-            cboFontName.Text = realName;
-            syncingFormatBar = false;
-
-            ApplyToSelection(f => f.FontName = realName);
+            ApplyFontNameValue(realName);
         }
 
         private void ApplyFontSizeFromBar()
@@ -1641,7 +1664,7 @@ namespace 视频内容制作与多平台发布进度管理表
 
             MarkDirty();
             dgv.Invalidate();
-            MessageBox.Show($"已粘贴 {lines.Length} 行。");
+            // 粘贴成功不弹提示框
         }
 
         // ===== 未保存标记 / 保存 =====
@@ -2073,7 +2096,12 @@ namespace 视频内容制作与多平台发布进度管理表
                     }
                 }
 
-                Color bg = (allSel || sel) ? Color.FromArgb(220, 234, 255) : Color.White;
+                CellFmt mfmt = GetCellFmt(e.RowIndex, e.ColumnIndex);
+
+                Color bg = (allSel || sel)
+                    ? Color.FromArgb(220, 234, 255)
+                    : (mfmt != null && mfmt.Back.HasValue ? mfmt.Back.Value : Color.White);
+
                 using (SolidBrush b = new SolidBrush(bg))
                     e.Graphics.FillRectangle(b, e.CellBounds);
 
@@ -2107,11 +2135,28 @@ namespace 视频内容制作与多平台发布进度管理表
                 {
                     int topColIndex = dgv.Columns[mc.ColNames[0]].Index;
                     string txt = Convert.ToString(dgv.Rows[mc.RowStart].Cells[topColIndex].Value) ?? "";
+
+                    Color drawFore = (allSel || sel) ? Color.FromArgb(20, 40, 80) : Color.FromArgb(50, 55, 65);
+                    Font drawFont = e.CellStyle.Font;
+
+                    if (mfmt != null)
+                    {
+                        FontStyle st = FontStyle.Regular;
+                        if (mfmt.Bold) st |= FontStyle.Bold;
+                        if (mfmt.Italic) st |= FontStyle.Italic;
+                        if (mfmt.Underline) st |= FontStyle.Underline;
+
+                        drawFont = new Font(mfmt.FontName ?? e.CellStyle.Font.FontFamily.Name,
+                                            mfmt.FontSize ?? e.CellStyle.Font.Size, st);
+                        if (!(allSel || sel) && mfmt.Fore.HasValue) drawFore = mfmt.Fore.Value;
+                    }
+
                     Rectangle r = new Rectangle(e.CellBounds.X + 4, e.CellBounds.Y,
                                                 Math.Max(0, e.CellBounds.Width - 8), e.CellBounds.Height);
-                    TextRenderer.DrawText(e.Graphics, txt, e.CellStyle.Font, r,
-                        (allSel || sel) ? Color.FromArgb(20, 40, 80) : Color.FromArgb(50, 55, 65),
+                    TextRenderer.DrawText(e.Graphics, txt, drawFont, r, drawFore,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+
+                    if (drawFont != e.CellStyle.Font) drawFont.Dispose();
                 }
 
                 e.Handled = true;
