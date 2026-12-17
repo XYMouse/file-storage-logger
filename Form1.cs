@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Text;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -61,6 +62,48 @@ namespace 视频内容制作与多平台发布进度管理表
         }
         private List<MergeCell> mergeCells = new List<MergeCell>();
 
+        // ===== 单元格格式（字体/字号/粗斜下划线/底色/字色） =====
+        private class CellFmt
+        {
+            public string FontName;
+            public float? FontSize;
+            public bool Bold, Italic, Underline;
+            public Color? Back;
+            public Color? Fore;
+        }
+        private Dictionary<string, CellFmt> cellFmts = new Dictionary<string, CellFmt>();
+
+        // ===== 格式刷（复制列宽 / 行高 / 单元格格式） =====
+        private class FmtSnap
+        {
+            public int Row;
+            public string ColName;
+            public int DisplayPos;
+            public CellFmt Fmt;
+        }
+        private class SheetLayoutSnap
+        {
+            public List<int> ColWidths = new List<int>();
+            public List<string> Headers = new List<string>();
+            public List<int> RowHeights = new List<int>();
+            public List<FmtSnap> Fmts = new List<FmtSnap>();
+        }
+        private SheetLayoutSnap layoutBrush = null;
+        private bool formatBrushActive = false;
+        private bool skipNextCellClick = false;
+
+        // ===== 格式工具栏控件 =====
+        private ComboBox cboFontName;
+        private ComboBox cboFontSize;
+        private Button btnBold;
+        private Button btnItalic;
+        private Button btnUnderline;
+        private bool syncingFormatBar = false;
+
+        // ===== 字体收藏 =====
+        private const string ItemAddFont = "＋ 添加字体…";
+        private string UserFontsFile => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "user_fonts.txt");
+
         // ===== 撤销 / 重做（最多 30 步） =====
         private const int MaxUndoSteps = 30;
         private class ColSnap { public string Name, Header; public bool IsCheck; public int Width; }
@@ -69,6 +112,7 @@ namespace 视频内容制作与多平台发布进度管理表
             public List<ColSnap> Cols = new List<ColSnap>();
             public List<object[]> Rows = new List<object[]>();
             public List<MergeCell> Merges = new List<MergeCell>();
+            public Dictionary<string, CellFmt> Fmts = new Dictionary<string, CellFmt>();
         }
         private List<SheetSnapshot> undoStack = new List<SheetSnapshot>();
         private List<SheetSnapshot> redoStack = new List<SheetSnapshot>();
@@ -94,6 +138,13 @@ namespace 视频内容制作与多平台发布进度管理表
             if (keyData == (Keys.Control | Keys.Y))
             {
                 Redo();
+                return true;
+            }
+            if (keyData == Keys.Escape && formatBrushActive)
+            {
+                formatBrushActive = false;
+                layoutBrush = null;
+                dgv.Cursor = Cursors.Default;
                 return true;
             }
             return base.ProcessCmdKey(ref msg, keyData);
@@ -123,6 +174,29 @@ namespace 视频内容制作与多平台发布进度管理表
             return b;
         }
 
+        private Button MakeFmtButton(string text, int width, Font font)
+        {
+            var b = new Button
+            {
+                Text = text,
+                Width = width,
+                Height = 30,
+                FlatStyle = FlatStyle.Flat,
+                UseVisualStyleBackColor = false,
+                BackColor = Color.White,
+                ForeColor = Color.FromArgb(60, 70, 90),
+                Font = font,
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0, 3, 4, 0),
+                TabStop = false
+            };
+            b.FlatAppearance.BorderSize = 1;
+            b.FlatAppearance.BorderColor = Color.FromArgb(214, 221, 232);
+            b.FlatAppearance.MouseOverBackColor = Color.FromArgb(240, 246, 255);
+            b.FlatAppearance.MouseDownBackColor = Color.FromArgb(226, 237, 255);
+            return b;
+        }
+
         private Label MakeSep()
         {
             return new Label
@@ -131,6 +205,17 @@ namespace 视频内容制作与多平台发布进度管理表
                 Height = 22,
                 BackColor = Color.FromArgb(228, 233, 242),
                 Margin = new Padding(6, 6, 14, 0)
+            };
+        }
+
+        private Label MakeFmtSep()
+        {
+            return new Label
+            {
+                Width = 1,
+                Height = 24,
+                BackColor = Color.FromArgb(214, 221, 232),
+                Margin = new Padding(10, 4, 10, 0)
             };
         }
 
@@ -153,7 +238,7 @@ namespace 视频内容制作与多平台发布进度管理表
             this.Font = new Font("微软雅黑", 9F);
             this.BackColor = Color.FromArgb(243, 246, 251);
 
-            // ===== 顶部工具栏 =====
+            // ===== 第一行工具栏 =====
             FlowLayoutPanel topPanel = new FlowLayoutPanel
             {
                 Dock = DockStyle.Top,
@@ -221,14 +306,144 @@ namespace 视频内容制作与多平台发布进度管理表
                 btnReset, btnDelSheet,
                 sep3, lblProject, cboProject
             });
-            this.Controls.Add(topPanel);
+
+            // ===== 第二行：格式工具栏 =====
+            FlowLayoutPanel fmtPanel = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 44,
+                Padding = new Padding(12, 6, 12, 6),
+                BackColor = Color.FromArgb(250, 251, 254),
+                WrapContents = false
+            };
+            fmtPanel.Paint += (s, e) =>
+            {
+                using (Pen p = new Pen(Color.FromArgb(228, 233, 242)))
+                    e.Graphics.DrawLine(p, 0, fmtPanel.Height - 1, fmtPanel.Width, fmtPanel.Height - 1);
+            };
+
+            cboFontName = new ComboBox
+            {
+                Width = 140,
+                DropDownStyle = ComboBoxStyle.DropDown,
+                Font = new Font("微软雅黑", 9F),
+                Margin = new Padding(0, 2, 8, 0)
+            };
+            cboFontName.DropDownWidth = 220;
+            cboFontName.MaxDropDownItems = 20;
+            cboFontName.AutoCompleteMode = AutoCompleteMode.Suggest;
+            cboFontName.AutoCompleteSource = AutoCompleteSource.ListItems;
+            LoadSystemFontsToCombo();
+            cboFontName.Text = "微软雅黑";
+
+            cboFontName.SelectionChangeCommitted += (s, e) =>
+            {
+                if ((cboFontName.SelectedItem as string) == ItemAddFont)
+                {
+                    AddUserFontFromPrompt();
+                    return;
+                }
+                ApplyFontNameFromBar();
+            };
+            cboFontName.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    if (cboFontName.Text == ItemAddFont) AddUserFontFromPrompt();
+                    else ApplyFontNameFromBar();
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                }
+            };
+
+            cboFontSize = new ComboBox
+            {
+                Width = 60,
+                DropDownStyle = ComboBoxStyle.DropDown,
+                Font = new Font("微软雅黑", 9F),
+                Margin = new Padding(0, 2, 0, 0)
+            };
+            cboFontSize.Items.AddRange(new object[] {
+                "8", "9", "10", "11", "12", "14", "16", "18", "20", "24", "28", "36"
+            });
+            cboFontSize.Text = "9";
+            cboFontSize.SelectionChangeCommitted += (s, e) => ApplyFontSizeFromBar();
+            cboFontSize.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    ApplyFontSizeFromBar();
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                }
+            };
+
+            btnBold = MakeFmtButton("B", 34, new Font("微软雅黑", 10F, FontStyle.Bold));
+            btnItalic = MakeFmtButton("I", 34, new Font("宋体", 10F, FontStyle.Italic));
+            btnUnderline = MakeFmtButton("U", 34, new Font("微软雅黑", 10F, FontStyle.Underline));
+
+            Button btnBackColor = MakeFmtButton("背景色", 66, new Font("微软雅黑", 9F));
+            Button btnForeColor = MakeFmtButton("字体颜色", 80, new Font("微软雅黑", 9F));
+            Button btnEraseFmt = MakeFmtButton("橡皮擦", 66, new Font("微软雅黑", 9F));
+
+            btnBold.Click += (s, e) => ToggleBold();
+            btnItalic.Click += (s, e) => ToggleItalic();
+            btnUnderline.Click += (s, e) => ToggleUnderline();
+            btnBackColor.Click += (s, e) => PickBackColor();
+            btnForeColor.Click += (s, e) => PickForeColor();
+            btnEraseFmt.Click += (s, e) => EraseSelectionFormat();
+
+            Label lblFontName = new Label
+            {
+                Text = "字体",
+                AutoSize = true,
+                ForeColor = Color.FromArgb(90, 100, 120),
+                Font = new Font("微软雅黑", 9F),
+                Margin = new Padding(0, 8, 4, 0)
+            };
+            Label lblFontSize = new Label
+            {
+                Text = "字号",
+                AutoSize = true,
+                ForeColor = Color.FromArgb(90, 100, 120),
+                Font = new Font("微软雅黑", 9F),
+                Margin = new Padding(8, 8, 4, 0)
+            };
+
+            cboFontName.Margin = new Padding(0, 2, 8, 0);
+            cboFontSize.Margin = new Padding(0, 2, 0, 0);
+            btnBold.Margin = new Padding(0, 3, 4, 0);
+            btnItalic.Margin = new Padding(0, 3, 4, 0);
+            btnUnderline.Margin = new Padding(0, 3, 4, 0);
+            btnBackColor.Margin = new Padding(0, 3, 6, 0);
+            btnForeColor.Margin = new Padding(0, 3, 6, 0);
+            btnEraseFmt.Margin = new Padding(0, 3, 0, 0);
+
+            fmtPanel.Controls.AddRange(new Control[] {
+                lblFontName, cboFontName,
+                lblFontSize, cboFontSize,
+                MakeFmtSep(),
+                btnBold, btnItalic, btnUnderline,
+                btnBackColor, btnForeColor, btnEraseFmt,
+                MakeFmtSep()
+            });
+
+            Panel toolArea = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 98,
+                BackColor = Color.White
+            };
+            toolArea.Controls.Add(fmtPanel);
+            toolArea.Controls.Add(topPanel);
+            this.Controls.Add(toolArea);
 
             // ===== 表格 =====
             dgv = new DataGridView
             {
                 Dock = DockStyle.Fill,
                 AllowUserToAddRows = false,
-                AllowUserToResizeRows = false,
+                AllowUserToResizeRows = true,
                 AllowUserToOrderColumns = false,
                 RowHeadersVisible = false,
                 BackgroundColor = Color.White,
@@ -269,6 +484,7 @@ namespace 视频内容制作与多平台发布进度管理表
             dgv.MouseDown += Dgv_MouseDown;
             dgv.MouseMove += Dgv_MouseMove;
             dgv.MouseUp += Dgv_MouseUp;
+            dgv.SelectionChanged += (s, e) => UpdateFormatBarFromSelection();
 
             dgv.CellBeginEdit += (s, e) => PushUndo();
 
@@ -393,6 +609,7 @@ namespace 视频内容制作与多平台发布进度管理表
             ToolStripSeparator sepCell = new ToolStripSeparator();
             ToolStripMenuItem miCopyCells = new ToolStripMenuItem("复制");
             ToolStripMenuItem miPasteCells = new ToolStripMenuItem("粘贴");
+            ToolStripMenuItem miLayoutBrush = new ToolStripMenuItem("格式刷（复制列宽/行高/格式）");
             ToolStripSeparator sepCopy = new ToolStripSeparator();
             ToolStripMenuItem miMergeCells = new ToolStripMenuItem("合并单元格");
             ToolStripMenuItem miSplitCells = new ToolStripMenuItem("拆分单元格");
@@ -408,6 +625,7 @@ namespace 视频内容制作与多平台发布进度管理表
             miUncheckAll.Click += (s, e) => SetCheckForSelection(false, true);
             miCopyCells.Click += (s, e) => CopySelectedCells();
             miPasteCells.Click += (s, e) => PasteFromClipboard();
+            miLayoutBrush.Click += (s, e) => StartLayoutBrush();
             miMergeCells.Click += (s, e) => MergeSelectedCells();
             miSplitCells.Click += (s, e) => SplitSelectedCells();
             miDelRows.Click += (s, e) => DeleteSelectedRows();
@@ -423,6 +641,7 @@ namespace 视频内容制作与多平台发布进度管理表
             cellMenu.Items.Add(sepCell);
             cellMenu.Items.Add(miCopyCells);
             cellMenu.Items.Add(miPasteCells);
+            cellMenu.Items.Add(miLayoutBrush);
             cellMenu.Items.Add(sepCopy);
             cellMenu.Items.Add(miMergeCells);
             cellMenu.Items.Add(miSplitCells);
@@ -476,6 +695,7 @@ namespace 视频内容制作与多平台发布进度管理表
             ToolStripMenuItem miAsc = new ToolStripMenuItem("递增(&A)");
             ToolStripMenuItem miDesc = new ToolStripMenuItem("递减(&D)");
             ToolStripMenuItem miRenameColH = new ToolStripMenuItem("重命名此列");
+            ToolStripMenuItem miLayoutBrushH = new ToolStripMenuItem("格式刷（复制列宽/行高/格式）");
             ToolStripMenuItem miInsBefore = new ToolStripMenuItem("在此列前插入列");
             ToolStripMenuItem miInsAfter = new ToolStripMenuItem("在此列后插入列");
             ToolStripMenuItem miDelCol = new ToolStripMenuItem("删除此列");
@@ -484,6 +704,7 @@ namespace 视频内容制作与多平台发布进度管理表
             miAsc.Click += (s, e) => SortByColumn(headerMenuCol, true);
             miDesc.Click += (s, e) => SortByColumn(headerMenuCol, false);
             miRenameColH.Click += (s, e) => RenameColumnAt(headerMenuCol);
+            miLayoutBrushH.Click += (s, e) => StartLayoutBrush();
             miInsBefore.Click += (s, e) => InsertColumnAt(headerMenuCol, true);
             miInsAfter.Click += (s, e) => InsertColumnAt(headerMenuCol, false);
             miDelCol.Click += (s, e) => DeleteColumn(headerMenuCol);
@@ -495,6 +716,7 @@ namespace 视频内容制作与多平台发布进度管理表
             headerMenu.Items.Add(miInsBefore);
             headerMenu.Items.Add(miInsAfter);
             headerMenu.Items.Add(miRenameColH);
+            headerMenu.Items.Add(miLayoutBrushH);
             headerMenu.Items.Add(new ToolStripSeparator());
             headerMenu.Items.Add(miDelCol);
             headerMenu.Items.Add(miDelRowsH);
@@ -603,6 +825,395 @@ namespace 视频内容制作与多平台发布进度管理表
             LoadProjects();
         }
 
+        // ===== 字体列表（系统字体 + 收藏 + 添加字体） =====
+        private void LoadSystemFontsToCombo()
+        {
+            cboFontName.BeginUpdate();
+            cboFontName.Items.Clear();
+
+            string[] common = {
+                "微软雅黑", "宋体", "黑体", "楷体", "等线", "仿宋",
+                "Arial", "Calibri", "Times New Roman", "Verdana", "Tahoma", "Segoe UI"
+            };
+
+            var installed = new InstalledFontCollection();
+            var all = installed.Families
+                               .Select(f => f.Name)
+                               .OrderBy(n => n, StringComparer.CurrentCultureIgnoreCase)
+                               .ToList();
+
+            foreach (var c in common)
+                if (all.Contains(c) && !cboFontName.Items.Contains(c))
+                    cboFontName.Items.Add(c);
+
+            foreach (var uf in LoadUserFonts())
+                if (!cboFontName.Items.Contains(uf))
+                    cboFontName.Items.Add(uf);
+
+            foreach (var n in all)
+                if (!cboFontName.Items.Contains(n))
+                    cboFontName.Items.Add(n);
+
+            cboFontName.Items.Add(ItemAddFont);
+
+            cboFontName.EndUpdate();
+        }
+
+        private List<string> LoadUserFonts()
+        {
+            try
+            {
+                if (File.Exists(UserFontsFile))
+                    return File.ReadAllLines(UserFontsFile, Encoding.UTF8)
+                               .Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+            }
+            catch { }
+            return new List<string>();
+        }
+
+        private void SaveUserFonts(List<string> list)
+        {
+            try { File.WriteAllLines(UserFontsFile, list, Encoding.UTF8); } catch { }
+        }
+
+        private string FindInstalledFontName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return null;
+
+            var installed = new InstalledFontCollection();
+
+            foreach (var f in installed.Families)
+                if (string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase))
+                    return f.Name;
+
+            foreach (var f in installed.Families)
+                if (f.Name.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return f.Name;
+
+            return null;
+        }
+
+        private bool IsInstalledFont(string name)
+        {
+            return FindInstalledFontName(name) != null;
+        }
+
+        private void AddUserFontFromPrompt()
+        {
+            string name = Prompt("请输入字体名称（必须是系统已安装的字体）：", "添加字体");
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                UpdateFormatBarFromSelection();
+                return;
+            }
+
+            name = name.Trim();
+
+            string realName = FindInstalledFontName(name);
+            if (realName == null)
+            {
+                MessageBox.Show(
+                    $"系统里没有找到字体【{name}】。\n\n" +
+                    "只能添加系统已安装的字体：\n" +
+                    "请先双击字体文件（.ttf/.otf）→ 点“安装”，\n" +
+                    "或右键 →“为所有用户安装”，\n" +
+                    "装好后再回到这里添加。",
+                    "字体未安装", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+                UpdateFormatBarFromSelection();
+                return;
+            }
+
+            var list = LoadUserFonts();
+            if (!list.Contains(realName))
+            {
+                list.Add(realName);
+                SaveUserFonts(list);
+            }
+
+            int addIdx = cboFontName.Items.IndexOf(ItemAddFont);
+            if (!cboFontName.Items.Contains(realName))
+            {
+                if (addIdx >= 0) cboFontName.Items.Insert(addIdx, realName);
+                else cboFontName.Items.Add(realName);
+            }
+
+            syncingFormatBar = true;
+            cboFontName.SelectedItem = realName;
+            syncingFormatBar = false;
+
+            ApplyToSelection(f => f.FontName = realName);
+        }
+
+        // ===== 单元格格式相关 =====
+        private string FmtKey(int row, string colName) => row + "|" + colName;
+
+        private CellFmt GetCellFmt(int rowIndex, int colIndex)
+        {
+            if (rowIndex < 0 || colIndex < 0 || colIndex >= dgv.Columns.Count) return null;
+            CellFmt f;
+            cellFmts.TryGetValue(FmtKey(rowIndex, dgv.Columns[colIndex].Name), out f);
+            return f;
+        }
+
+        private void SetCellFmt(int rowIndex, int colIndex, CellFmt f)
+        {
+            string k = FmtKey(rowIndex, dgv.Columns[colIndex].Name);
+            if (f == null || (f.FontName == null && f.FontSize == null && !f.Bold && !f.Italic && !f.Underline
+                              && f.Back == null && f.Fore == null))
+                cellFmts.Remove(k);
+            else
+                cellFmts[k] = f;
+        }
+
+        private CellFmt CloneFmt(CellFmt f)
+        {
+            if (f == null) return new CellFmt();
+            return new CellFmt
+            {
+                FontName = f.FontName,
+                FontSize = f.FontSize,
+                Bold = f.Bold,
+                Italic = f.Italic,
+                Underline = f.Underline,
+                Back = f.Back,
+                Fore = f.Fore
+            };
+        }
+
+        private List<DataGridViewCell> GetSelectedCellList()
+        {
+            var list = dgv.SelectedCells.Cast<DataGridViewCell>()
+                          .Where(c => c.RowIndex >= 0 && c.ColumnIndex >= 0).ToList();
+            if (list.Count == 0 && dgv.CurrentCell != null && dgv.CurrentCell.RowIndex >= 0)
+                list.Add(dgv.CurrentCell);
+            return list;
+        }
+
+        private CellFmt GetFirstSelectedFmt()
+        {
+            var cells = GetSelectedCellList();
+            if (cells.Count == 0) return new CellFmt();
+            return CloneFmt(GetCellFmt(cells[0].RowIndex, cells[0].ColumnIndex));
+        }
+
+        private void ApplyToSelection(Action<CellFmt> mutate)
+        {
+            var cells = GetSelectedCellList();
+            if (cells.Count == 0) return;
+
+            PushUndo();
+            foreach (var c in cells)
+            {
+                CellFmt f = CloneFmt(GetCellFmt(c.RowIndex, c.ColumnIndex));
+                mutate(f);
+                SetCellFmt(c.RowIndex, c.ColumnIndex, f);
+            }
+
+            MarkDirty();
+            dgv.Invalidate();
+            UpdateFormatBarFromSelection();
+        }
+
+        private void ApplyFontNameFromBar()
+        {
+            if (syncingFormatBar) return;
+
+            string name = (cboFontName.Text ?? "").Trim();
+            if (name.Length == 0) return;
+
+            string realName = FindInstalledFontName(name);
+            if (realName == null)
+            {
+                MessageBox.Show(
+                    $"系统里没有安装字体【{name}】，无法使用。\n请先安装该字体到 C:\\Windows\\Fonts 再选。",
+                    "字体不可用", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                UpdateFormatBarFromSelection();
+                return;
+            }
+
+            syncingFormatBar = true;
+            cboFontName.Text = realName;
+            syncingFormatBar = false;
+
+            ApplyToSelection(f => f.FontName = realName);
+        }
+
+        private void ApplyFontSizeFromBar()
+        {
+            if (syncingFormatBar) return;
+            float sz;
+            if (!float.TryParse((cboFontSize.Text ?? "").Trim(), out sz) || sz <= 0) return;
+            ApplyToSelection(f => f.FontSize = sz);
+        }
+
+        private void ToggleBold()
+        {
+            bool target = !GetFirstSelectedFmt().Bold;
+            ApplyToSelection(f => f.Bold = target);
+        }
+
+        private void ToggleItalic()
+        {
+            bool target = !GetFirstSelectedFmt().Italic;
+            ApplyToSelection(f => f.Italic = target);
+        }
+
+        private void ToggleUnderline()
+        {
+            bool target = !GetFirstSelectedFmt().Underline;
+            ApplyToSelection(f => f.Underline = target);
+        }
+
+        private void PickBackColor()
+        {
+            using (var cd = new ColorDialog { FullOpen = true })
+            {
+                CellFmt f0 = GetFirstSelectedFmt();
+                if (f0.Back.HasValue) cd.Color = f0.Back.Value;
+                if (cd.ShowDialog() != DialogResult.OK) return;
+
+                Color c = cd.Color;
+                ApplyToSelection(f => f.Back = c);
+            }
+        }
+
+        private void PickForeColor()
+        {
+            using (var cd = new ColorDialog { FullOpen = true })
+            {
+                CellFmt f0 = GetFirstSelectedFmt();
+                if (f0.Fore.HasValue) cd.Color = f0.Fore.Value;
+                if (cd.ShowDialog() != DialogResult.OK) return;
+
+                Color c = cd.Color;
+                ApplyToSelection(f => f.Fore = c);
+            }
+        }
+
+        private void EraseSelectionFormat()
+        {
+            var cells = GetSelectedCellList();
+            if (cells.Count == 0) return;
+
+            PushUndo();
+            foreach (var c in cells)
+                cellFmts.Remove(FmtKey(c.RowIndex, dgv.Columns[c.ColumnIndex].Name));
+
+            MarkDirty();
+            dgv.Invalidate();
+            UpdateFormatBarFromSelection();
+        }
+
+        private void UpdateFormatBarFromSelection()
+        {
+            if (cboFontName == null || cboFontSize == null || btnBold == null) return;
+
+            syncingFormatBar = true;
+            try
+            {
+                CellFmt f = GetFirstSelectedFmt();
+
+                cboFontName.Text = f.FontName ?? "微软雅黑";
+
+                string sz = (f.FontSize ?? 9f).ToString("0.#");
+                if (!cboFontSize.Items.Contains(sz)) cboFontSize.Items.Add(sz);
+                cboFontSize.Text = sz;
+
+                btnBold.BackColor = f.Bold ? Color.FromArgb(220, 234, 255) : Color.White;
+                btnItalic.BackColor = f.Italic ? Color.FromArgb(220, 234, 255) : Color.White;
+                btnUnderline.BackColor = f.Underline ? Color.FromArgb(220, 234, 255) : Color.White;
+            }
+            finally { syncingFormatBar = false; }
+        }
+
+        // ===== 格式刷（复制列宽 / 行高 / 单元格格式） =====
+        private void StartLayoutBrush()
+        {
+            var cols = ColumnsInDisplayOrder().ToList();
+            layoutBrush = new SheetLayoutSnap();
+
+            foreach (var c in cols)
+            {
+                layoutBrush.ColWidths.Add(c.Width);
+                layoutBrush.Headers.Add(c.HeaderText);
+            }
+
+            foreach (DataGridViewRow r in dgv.Rows)
+                if (!r.IsNewRow) layoutBrush.RowHeights.Add(r.Height);
+
+            // 记录单元格格式（字体/字号/粗体/斜体/下划线/底色/字色）
+            foreach (var kv in cellFmts)
+            {
+                string[] parts = kv.Key.Split('|');
+                int rowIdx;
+                if (parts.Length != 2 || !int.TryParse(parts[0], out rowIdx)) continue;
+
+                DataGridViewColumn col = dgv.Columns[parts[1]];
+                if (col == null) continue;
+
+                layoutBrush.Fmts.Add(new FmtSnap
+                {
+                    Row = rowIdx,
+                    ColName = col.Name,
+                    DisplayPos = col.DisplayIndex,
+                    Fmt = CloneFmt(kv.Value)
+                });
+            }
+
+            formatBrushActive = true;
+            dgv.Cursor = Cursors.Cross;
+            // 不弹任何提示
+        }
+
+        private void ApplyLayoutBrush()
+        {
+            if (layoutBrush == null) return;
+
+            PushUndo();
+
+            // 列宽
+            for (int i = 0; i < dgv.Columns.Count; i++)
+            {
+                int w = -1;
+
+                int idx = layoutBrush.Headers.IndexOf(dgv.Columns[i].HeaderText);
+                if (idx >= 0 && idx < layoutBrush.ColWidths.Count)
+                    w = layoutBrush.ColWidths[idx];
+                else if (i < layoutBrush.ColWidths.Count)
+                    w = layoutBrush.ColWidths[i];
+
+                if (w > 0)
+                    dgv.Columns[i].Width = Math.Max(dgv.Columns[i].MinimumWidth, w);
+            }
+
+            // 行高
+            for (int r = 0; r < dgv.Rows.Count && r < layoutBrush.RowHeights.Count; r++)
+                if (layoutBrush.RowHeights[r] > 0)
+                    dgv.Rows[r].Height = layoutBrush.RowHeights[r];
+
+            // 单元格格式：先按列名匹配，找不到再按列的位置匹配
+            foreach (var fs in layoutBrush.Fmts)
+            {
+                if (fs.Row < 0 || fs.Row >= dgv.Rows.Count) continue;
+
+                DataGridViewColumn tc = dgv.Columns[fs.ColName];
+                if (tc == null && fs.DisplayPos >= 0 && fs.DisplayPos < dgv.Columns.Count)
+                    tc = ColumnAtDisplayIndex(fs.DisplayPos);
+                if (tc == null) continue;
+
+                cellFmts[FmtKey(fs.Row, tc.Name)] = CloneFmt(fs.Fmt);
+            }
+
+            MarkDirty();
+            dgv.Invalidate();
+            UpdateFormatBarFromSelection();
+
+            formatBrushActive = false;
+            dgv.Cursor = Cursors.Default;
+            skipNextCellClick = true;
+        }
+
         // ===== 撤销 / 重做（最多 30 步） =====
         private SheetSnapshot CaptureSnapshot()
         {
@@ -640,6 +1251,9 @@ namespace 视频内容制作与多平台发布进度管理表
                     ColNames = new List<string>(m.ColNames)
                 });
 
+            foreach (var kv in cellFmts)
+                s.Fmts[kv.Key] = CloneFmt(kv.Value);
+
             return s;
         }
 
@@ -651,6 +1265,8 @@ namespace 视频内容制作与多平台发布进度管理表
             try
             {
                 mergeCells.Clear();
+                cellFmts.Clear();
+
                 dgv.Columns.Clear();
                 foreach (var cs in s.Cols)
                     AddColDef(cs.Name, cs.Header, cs.IsCheck, cs.Width);
@@ -671,6 +1287,9 @@ namespace 视频内容制作与多平台发布进度管理表
                         RowEnd = m.RowEnd,
                         ColNames = new List<string>(m.ColNames)
                     });
+
+                foreach (var kv in s.Fmts)
+                    cellFmts[kv.Key] = CloneFmt(kv.Value);
 
                 dgv.Invalidate();
             }
@@ -1049,7 +1668,6 @@ namespace 视频内容制作与多平台发布进度管理表
             }
         }
 
-        // 静默保存当前表（快捷键 Ctrl+S 用，不弹提示框）
         private void SaveCurrentSheetQuietly()
         {
             string name = bottomTabs.SelectedTab?.Text ?? currentSheetName;
@@ -1351,6 +1969,7 @@ namespace 视频内容制作与多平台发布进度管理表
                 {
                     dragCol.DisplayIndex = targetCol.DisplayIndex;
                     mergeCells.Clear();
+                    cellFmts.Clear();
                     MarkDirty();
                     dgv.Invalidate();
                 }
@@ -1359,7 +1978,10 @@ namespace 视频内容制作与多平台发布进度管理表
 
         private void Dgv_MouseUp(object sender, MouseEventArgs e)
         {
-            if (colDragIndex >= 0) EndColumnDrag();
+            if (colDragIndex >= 0) { EndColumnDrag(); return; }
+
+            if (formatBrushActive && e.Button == MouseButtons.Left)
+                ApplyLayoutBrush();
         }
 
         private void EndColumnDrag()
@@ -1494,6 +2116,63 @@ namespace 视频内容制作与多平台发布进度管理表
             DataGridViewColumn nextCol = ColumnAtDisplayIndex(disp + 1);
             bool nextIsText = nextCol != null && !(nextCol is DataGridViewCheckBoxColumn);
 
+            CellFmt fmt = GetCellFmt(e.RowIndex, e.ColumnIndex);
+            if (fmt != null)
+            {
+                DataGridViewCell curCell = dgv.Rows[e.RowIndex].Cells[e.ColumnIndex];
+                bool selected = curCell.Selected;
+
+                Color back = selected
+                    ? dgv.DefaultCellStyle.SelectionBackColor
+                    : (fmt.Back ?? (e.RowIndex % 2 == 0 ? Color.White : dgv.AlternatingRowsDefaultCellStyle.BackColor));
+
+                using (SolidBrush b = new SolidBrush(back))
+                    e.Graphics.FillRectangle(b, e.CellBounds);
+
+                if (!isCheck || nextIsText)
+                {
+                    using (Pen v = new Pen(Color.FromArgb(208, 218, 234)))
+                        e.Graphics.DrawLine(v, e.CellBounds.Right - 1, e.CellBounds.Top,
+                                               e.CellBounds.Right - 1, e.CellBounds.Bottom - 1);
+                }
+
+                if (isCheck)
+                {
+                    e.Paint(e.ClipBounds, DataGridViewPaintParts.ContentForeground
+                                          | DataGridViewPaintParts.Focus
+                                          | DataGridViewPaintParts.ErrorIcon);
+                }
+                else
+                {
+                    Color fore = selected
+                        ? dgv.DefaultCellStyle.SelectionForeColor
+                        : (fmt.Fore ?? dgv.DefaultCellStyle.ForeColor);
+
+                    FontStyle style = FontStyle.Regular;
+                    if (fmt.Bold) style |= FontStyle.Bold;
+                    if (fmt.Italic) style |= FontStyle.Italic;
+                    if (fmt.Underline) style |= FontStyle.Underline;
+
+                    float fsz = fmt.FontSize ?? e.CellStyle.Font.Size;
+                    Font f = new Font(fmt.FontName ?? e.CellStyle.Font.FontFamily.Name, fsz, style);
+
+                    string txt = Convert.ToString(e.FormattedValue) ?? "";
+                    Rectangle r = new Rectangle(e.CellBounds.X + 6, e.CellBounds.Y,
+                                                Math.Max(0, e.CellBounds.Width - 12), e.CellBounds.Height);
+
+                    TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+                    if (e.CellStyle.Alignment == DataGridViewContentAlignment.MiddleCenter) flags |= TextFormatFlags.HorizontalCenter;
+                    else if (e.CellStyle.Alignment == DataGridViewContentAlignment.MiddleRight) flags |= TextFormatFlags.Right;
+                    else flags |= TextFormatFlags.Left;
+
+                    TextRenderer.DrawText(e.Graphics, txt, f, r, fore, flags);
+                    f.Dispose();
+                }
+
+                e.Handled = true;
+                return;
+            }
+
             e.Paint(e.ClipBounds, DataGridViewPaintParts.All);
 
             if (!isCheck || nextIsText)
@@ -1538,6 +2217,7 @@ namespace 视频内容制作与多平台发布进度管理表
 
         private void Dgv_CellClick(object sender, DataGridViewCellEventArgs e)
         {
+            if (skipNextCellClick) { skipNextCellClick = false; return; }
             if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
             string colName = dgv.Columns[e.ColumnIndex].Name;
             if (colName == "PublishDate" || dgv.Columns[e.ColumnIndex].HeaderText.Contains("日期"))
@@ -1760,6 +2440,24 @@ namespace 视频内容制作与多平台发布进度管理表
                 }
                 mg.Visibility = XLWorksheetVisibility.VeryHidden;
 
+                var fm = wb.Worksheets.Add("_fmt");
+                int fr = 1;
+                foreach (var kv in cellFmts)
+                {
+                    string[] parts = kv.Key.Split('|');
+                    fm.Cell(fr, 1).Value = parts[0];
+                    fm.Cell(fr, 2).Value = parts[1];
+                    fm.Cell(fr, 3).Value = kv.Value.FontName ?? "";
+                    fm.Cell(fr, 4).Value = kv.Value.FontSize.HasValue ? kv.Value.FontSize.Value.ToString("0.##") : "";
+                    fm.Cell(fr, 5).Value = kv.Value.Bold ? 1 : 0;
+                    fm.Cell(fr, 6).Value = kv.Value.Italic ? 1 : 0;
+                    fm.Cell(fr, 7).Value = kv.Value.Underline ? 1 : 0;
+                    fm.Cell(fr, 8).Value = kv.Value.Back.HasValue ? kv.Value.Back.Value.ToArgb().ToString() : "";
+                    fm.Cell(fr, 9).Value = kv.Value.Fore.HasValue ? kv.Value.Fore.Value.ToArgb().ToString() : "";
+                    fr++;
+                }
+                fm.Visibility = XLWorksheetVisibility.VeryHidden;
+
                 wb.SaveAs(path);
             }
         }
@@ -1774,6 +2472,7 @@ namespace 视频内容制作与多平台发布进度管理表
                 dgv.Columns.Clear();
                 dgv.Rows.Clear();
                 mergeCells.Clear();
+                cellFmts.Clear();
 
                 if (wb.Worksheets.Contains("_meta"))
                 {
@@ -1854,6 +2553,38 @@ namespace 视频内容制作与多平台发布进度管理表
                     mergeCells.AddRange(dict.Values);
                 }
 
+                if (wb.Worksheets.Contains("_fmt"))
+                {
+                    var fm = wb.Worksheet("_fmt");
+                    int fr = 1;
+                    while (!fm.Cell(fr, 1).IsEmpty())
+                    {
+                        int rowIdx;
+                        if (int.TryParse(fm.Cell(fr, 1).GetFormattedString(), out rowIdx))
+                        {
+                            string colName = fm.Cell(fr, 2).GetString();
+                            var cf = new CellFmt();
+
+                            string fn = fm.Cell(fr, 3).GetString();
+                            if (!string.IsNullOrWhiteSpace(fn)) cf.FontName = fn;
+
+                            float fsz;
+                            if (float.TryParse(fm.Cell(fr, 4).GetFormattedString(), out fsz)) cf.FontSize = fsz;
+
+                            cf.Bold = fm.Cell(fr, 5).GetFormattedString() == "1";
+                            cf.Italic = fm.Cell(fr, 6).GetFormattedString() == "1";
+                            cf.Underline = fm.Cell(fr, 7).GetFormattedString() == "1";
+
+                            int argb;
+                            if (int.TryParse(fm.Cell(fr, 8).GetFormattedString(), out argb)) cf.Back = Color.FromArgb(argb);
+                            if (int.TryParse(fm.Cell(fr, 9).GetFormattedString(), out argb)) cf.Fore = Color.FromArgb(argb);
+
+                            cellFmts[FmtKey(rowIdx, colName)] = cf;
+                        }
+                        fr++;
+                    }
+                }
+
                 return true;
             }
         }
@@ -1917,6 +2648,7 @@ namespace 视频内容制作与多平台发布进度管理表
                 if (!ok)
                 {
                     mergeCells.Clear();
+                    cellFmts.Clear();
                     dgv.Columns.Clear();
                     SetupDefaultColumns();
                     dgv.Rows.Clear();
@@ -1930,6 +2662,7 @@ namespace 视频内容制作与多平台发布进度管理表
                 UpdateTitle();
                 undoStack.Clear();
                 redoStack.Clear();
+                UpdateFormatBarFromSelection();
             }
         }
 
@@ -1978,6 +2711,7 @@ namespace 视频内容制作与多平台发布进度管理表
                     isDirty = false;
                     UpdateTitle();
                     dgv.Invalidate();
+                    UpdateFormatBarFromSelection();
                     MessageBox.Show($"导入完成，共 {dgv.Rows.Count} 行。");
                 }
                 catch (Exception ex) { MessageBox.Show("导入失败：" + ex.Message); }
@@ -2097,6 +2831,7 @@ namespace 视频内容制作与多平台发布进度管理表
             }
 
             mergeCells.Clear();
+            cellFmts.Clear();
             MarkDirty();
         }
 
@@ -2177,6 +2912,8 @@ namespace 视频内容制作与多平台发布进度管理表
             dgv.EndEdit();
             dgv.Columns.RemoveAt(colIndex);
             mergeCells.RemoveAll(m => m.ColNames.Contains(colName));
+            foreach (var k in cellFmts.Keys.Where(k => k.EndsWith("|" + colName)).ToList())
+                cellFmts.Remove(k);
 
             MarkDirty();
             dgv.Invalidate();
@@ -2245,6 +2982,7 @@ namespace 视频内容制作与多平台发布进度管理表
             foreach (var v in sorted) dgv.Rows.Add(v);
 
             mergeCells.Clear();
+            cellFmts.Clear();
             MarkDirty();
             dgv.Invalidate();
         }
@@ -2258,10 +2996,12 @@ namespace 视频内容制作与多平台发布进度管理表
             PushUndo();
 
             mergeCells.Clear();
+            cellFmts.Clear();
             SetupDefaultColumns();
             dgv.Rows.Clear();
             for (int i = 0; i < 30; i++) AddNewRow();
             MarkDirty();
+            UpdateFormatBarFromSelection();
             MessageBox.Show("已重置当前表为 30 行空白表格，发布日期已留空！");
         }
 
@@ -2283,6 +3023,7 @@ namespace 视频内容制作与多平台发布进度管理表
             bottomTabs.SelectedTab = newTab;
             lastValidTabIndex = bottomTabs.SelectedIndex;
             mergeCells.Clear();
+            cellFmts.Clear();
             SetupDefaultColumns();
             dgv.Rows.Clear();
             for (int i = 0; i < 30; i++) AddNewRow();
