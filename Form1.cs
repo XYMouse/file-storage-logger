@@ -46,9 +46,10 @@ namespace 视频内容制作与多平台发布进度管理表
         // ===== 日期弹窗 =====
         private Form datePopup = null;
 
-        // ===== 右键菜单作用的列 =====
+        // ===== 右键菜单作用的列 / 行 =====
         private int checkMenuCol = -1;
         private int headerMenuCol = -1;
+        private int contextRowIndex = -1;
 
         // ===== 多选后左键点勾选框 =====
         private List<int> pendingCheckRows = null;
@@ -288,8 +289,8 @@ namespace 视频内容制作与多平台发布进度管理表
             };
             cboProject.SelectedIndexChanged += (s, e) => ProjectCombo_SelectedIndexChanged();
 
-            btnAddRow.Click += (s, e) => { PushUndo(); AddNewRow(); };
-            btnAddCol.Click += (s, e) => AddNewColumn();
+            btnAddRow.Click += (s, e) => AddNewRowsWithPrompt();
+            btnAddCol.Click += (s, e) => AddNewColumnsWithPrompt();
             btnDelRow.Click += (s, e) => DeleteSelectedRows();
             btnReset.Click += (s, e) => ResetCurrentTemplate();
             btnDelSheet.Click += (s, e) => DeleteCurrentSheet();
@@ -596,6 +597,10 @@ namespace 视频内容制作与多平台发布进度管理表
 
             // ===== 单元格右键菜单 =====
             ContextMenuStrip cellMenu = new ContextMenuStrip();
+            ToolStripMenuItem miInsertRowAbove = new ToolStripMenuItem("在上方插入一行");
+            ToolStripMenuItem miInsertRowBelow = new ToolStripMenuItem("在下方插入一行");
+            ToolStripSeparator sepRow = new ToolStripSeparator();
+
             ToolStripMenuItem miUndo = new ToolStripMenuItem("撤销(&U)");
             miUndo.ShortcutKeyDisplayString = "Ctrl+Z";
             ToolStripMenuItem miRedo = new ToolStripMenuItem("重做(&R)");
@@ -617,6 +622,9 @@ namespace 视频内容制作与多平台发布进度管理表
             ToolStripMenuItem miDelRows = new ToolStripMenuItem("删除选中行");
             ToolStripMenuItem miClearCells = new ToolStripMenuItem("清除内容");
 
+            miInsertRowAbove.Click += (s, e) => InsertRowAt(contextRowIndex, true);
+            miInsertRowBelow.Click += (s, e) => InsertRowAt(contextRowIndex, false);
+
             miUndo.Click += (s, e) => Undo();
             miRedo.Click += (s, e) => Redo();
             miCheck.Click += (s, e) => SetCheckForSelection(true, false);
@@ -631,6 +639,9 @@ namespace 视频内容制作与多平台发布进度管理表
             miDelRows.Click += (s, e) => DeleteSelectedRows();
             miClearCells.Click += (s, e) => ClearSelectedCells();
 
+            cellMenu.Items.Add(miInsertRowAbove);
+            cellMenu.Items.Add(miInsertRowBelow);
+            cellMenu.Items.Add(sepRow);
             cellMenu.Items.Add(miUndo);
             cellMenu.Items.Add(miRedo);
             cellMenu.Items.Add(sepUndo);
@@ -652,6 +663,8 @@ namespace 视频内容制作与多平台发布进度管理表
             dgv.CellMouseDown += (s, e) =>
             {
                 if (e.Button != MouseButtons.Right || e.RowIndex < 0 || e.ColumnIndex < 0) return;
+
+                contextRowIndex = e.RowIndex;
 
                 bool isCheckCol = dgv.Columns[e.ColumnIndex] is DataGridViewCheckBoxColumn;
 
@@ -1142,7 +1155,6 @@ namespace 视频内容制作与多平台发布进度管理表
             foreach (DataGridViewRow r in dgv.Rows)
                 if (!r.IsNewRow) layoutBrush.RowHeights.Add(r.Height);
 
-            // 记录单元格格式（字体/字号/粗体/斜体/下划线/底色/字色）
             foreach (var kv in cellFmts)
             {
                 string[] parts = kv.Key.Split('|');
@@ -1163,7 +1175,6 @@ namespace 视频内容制作与多平台发布进度管理表
 
             formatBrushActive = true;
             dgv.Cursor = Cursors.Cross;
-            // 不弹任何提示
         }
 
         private void ApplyLayoutBrush()
@@ -1172,7 +1183,6 @@ namespace 视频内容制作与多平台发布进度管理表
 
             PushUndo();
 
-            // 列宽
             for (int i = 0; i < dgv.Columns.Count; i++)
             {
                 int w = -1;
@@ -1187,12 +1197,10 @@ namespace 视频内容制作与多平台发布进度管理表
                     dgv.Columns[i].Width = Math.Max(dgv.Columns[i].MinimumWidth, w);
             }
 
-            // 行高
             for (int r = 0; r < dgv.Rows.Count && r < layoutBrush.RowHeights.Count; r++)
                 if (layoutBrush.RowHeights[r] > 0)
                     dgv.Rows[r].Height = layoutBrush.RowHeights[r];
 
-            // 单元格格式：先按列名匹配，找不到再按列的位置匹配
             foreach (var fs in layoutBrush.Fmts)
             {
                 if (fs.Row < 0 || fs.Row >= dgv.Rows.Count) continue;
@@ -2792,10 +2800,15 @@ namespace 视频内容制作与多平台发布进度管理表
 
         private string Prompt(string text, string title)
         {
+            return Prompt(text, title, "");
+        }
+
+        private string Prompt(string text, string title, string defaultValue)
+        {
             using (Form prompt = new Form { Width = 400, Height = 160, Text = title, StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog })
             {
                 Label lbl = new Label { Left = 20, Top = 20, Text = text, AutoSize = true };
-                TextBox txt = new TextBox { Left = 20, Top = 45, Width = 340 };
+                TextBox txt = new TextBox { Left = 20, Top = 45, Width = 340, Text = defaultValue ?? "" };
                 Button btnOk = new Button { Text = "确定", Left = 200, Width = 80, Top = 80, DialogResult = DialogResult.OK };
                 Button btnCancel = new Button { Text = "取消", Left = 280, Width = 80, Top = 80, DialogResult = DialogResult.Cancel };
                 prompt.Controls.AddRange(new Control[] { lbl, txt, btnOk, btnCancel });
@@ -2814,6 +2827,112 @@ namespace 视频内容制作与多平台发布进度管理表
             }
             dgv.Rows.Add(values.ToArray());
             MarkDirty();
+        }
+
+        // 在指定行的上/下方插入一行
+        private void InsertRowAt(int rowIndex, bool above)
+        {
+            dgv.EndEdit();
+            if (rowIndex < 0) rowIndex = 0;
+
+            int at = above ? rowIndex : rowIndex + 1;
+            at = Math.Max(0, Math.Min(at, dgv.Rows.Count));
+
+            PushUndo();
+
+            List<object> values = new List<object>();
+            foreach (DataGridViewColumn col in dgv.Columns)
+                values.Add(col is DataGridViewCheckBoxColumn ? (object)false : "");
+
+            dgv.Rows.Insert(at, values.ToArray());
+
+            // 合并区域行号下移；插入点在区域中间则区域扩大
+            foreach (var m in mergeCells)
+            {
+                if (m.RowStart >= at) { m.RowStart++; m.RowEnd++; }
+                else if (m.RowEnd >= at) { m.RowEnd++; }
+            }
+
+            // 单元格格式行号下移
+            var newFmts = new Dictionary<string, CellFmt>();
+            foreach (var kv in cellFmts)
+            {
+                string[] parts = kv.Key.Split('|');
+                int r;
+                if (parts.Length == 2 && int.TryParse(parts[0], out r))
+                {
+                    if (r >= at) r++;
+                    newFmts[FmtKey(r, parts[1])] = kv.Value;
+                }
+            }
+            cellFmts.Clear();
+            foreach (var kv in newFmts) cellFmts[kv.Key] = kv.Value;
+
+            MarkDirty();
+            dgv.Invalidate();
+        }
+
+        // 工具栏「新增行」：询问数量，默认 1
+        private void AddNewRowsWithPrompt()
+        {
+            string s = Prompt("要新增多少行？（默认 1）", "新增行", "1");
+            if (string.IsNullOrWhiteSpace(s)) return;
+
+            int n;
+            if (!int.TryParse(s.Trim(), out n) || n <= 0)
+            {
+                MessageBox.Show("请输入大于 0 的整数。");
+                return;
+            }
+            if (n > 5000) n = 5000;
+
+            PushUndo();
+            for (int i = 0; i < n; i++) AddNewRow();
+            dgv.Invalidate();
+        }
+
+        // 工具栏「+ 新增平台/列」：询问数量（默认 1）+ 类型，自动命名 新列1、新列2…
+        private void AddNewColumnsWithPrompt()
+        {
+            string s = Prompt("要新增多少列？（默认 1）", "新增平台/列", "1");
+            if (string.IsNullOrWhiteSpace(s)) return;
+
+            int n;
+            if (!int.TryParse(s.Trim(), out n) || n <= 0)
+            {
+                MessageBox.Show("请输入大于 0 的整数。");
+                return;
+            }
+            if (n > 50) n = 50;
+
+            var dr = MessageBox.Show("新增的列要作为【勾选框】吗？\n是=勾选框\n否=普通文字列",
+                "列类型", MessageBoxButtons.YesNoCancel);
+            if (dr == DialogResult.Cancel) return;
+            bool isCheck = (dr == DialogResult.Yes);
+
+            PushUndo();
+
+            // 避免和已有「新列N」重名
+            int startNo = 1;
+            foreach (DataGridViewColumn c in dgv.Columns)
+            {
+                string ht = c.HeaderText ?? "";
+                if (ht.StartsWith("新列") && int.TryParse(ht.Substring(2), out int no) && no >= startNo)
+                    startNo = no + 1;
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                string header = "新列" + (startNo + i);
+                string internalName = "Col_" + DateTime.Now.Ticks + "_" + i;
+                AddColDef(internalName, header, isCheck, isCheck ? 70 : 110);
+
+                foreach (DataGridViewRow row in dgv.Rows)
+                    row.Cells[internalName].Value = isCheck ? (object)false : "";
+            }
+
+            MarkDirty();
+            dgv.Invalidate();
         }
 
         private void DeleteSelectedRows()
