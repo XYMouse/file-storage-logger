@@ -546,7 +546,6 @@ namespace 视频内容制作与多平台发布进度管理表
                 Margin = new Padding(0)
             };
 
-            // 按钮统一 30 高 + 上边距 1，竖线 24 高 + 上边距 4 → 全部中心在 16
             btnBold.Margin = new Padding(0, 1, 4, 0);
             btnItalic.Margin = new Padding(0, 1, 4, 0);
             btnUnderline.Margin = new Padding(0, 1, 4, 0);
@@ -831,6 +830,10 @@ namespace 视频内容制作与多平台发布进度管理表
                 miUncheckAll.Visible = isCheckCol;
                 sepCell.Visible = isCheckCol;
 
+                // 复制 / 粘贴只在可输入的文字列显示
+                miCopyCells.Visible = !isCheckCol;
+                miPasteCells.Visible = !isCheckCol;
+
                 miMergeCells.Visible = !isCheckCol;
                 miSplitCells.Visible = !isCheckCol;
                 sepCopy.Visible = !isCheckCol;
@@ -841,6 +844,8 @@ namespace 视频内容制作与多平台发布进度管理表
 
             // ===== 表头右键菜单 =====
             ContextMenuStrip headerMenu = new ContextMenuStrip();
+            ToolStripMenuItem miCopyColH = new ToolStripMenuItem("复制整列");
+            ToolStripMenuItem miPasteColH = new ToolStripMenuItem("粘贴整列");
             ToolStripMenuItem miAsc = new ToolStripMenuItem("递增(&A)");
             ToolStripMenuItem miDesc = new ToolStripMenuItem("递减(&D)");
             ToolStripMenuItem miRenameColH = new ToolStripMenuItem("重命名此列");
@@ -850,6 +855,8 @@ namespace 视频内容制作与多平台发布进度管理表
             ToolStripMenuItem miDelCol = new ToolStripMenuItem("删除此列");
             ToolStripMenuItem miDelRowsH = new ToolStripMenuItem("删除选中行");
 
+            miCopyColH.Click += (s, e) => CopyColumn(headerMenuCol);
+            miPasteColH.Click += (s, e) => PasteColumn(headerMenuCol);
             miAsc.Click += (s, e) => SortByColumn(headerMenuCol, true);
             miDesc.Click += (s, e) => SortByColumn(headerMenuCol, false);
             miRenameColH.Click += (s, e) => RenameColumnAt(headerMenuCol);
@@ -859,6 +866,9 @@ namespace 视频内容制作与多平台发布进度管理表
             miDelCol.Click += (s, e) => DeleteColumn(headerMenuCol);
             miDelRowsH.Click += (s, e) => DeleteSelectedRows();
 
+            headerMenu.Items.Add(miCopyColH);
+            headerMenu.Items.Add(miPasteColH);
+            headerMenu.Items.Add(new ToolStripSeparator());
             headerMenu.Items.Add(miAsc);
             headerMenu.Items.Add(miDesc);
             headerMenu.Items.Add(new ToolStripSeparator());
@@ -876,6 +886,10 @@ namespace 视频内容制作与多平台发布进度管理表
 
                 headerMenuCol = e.ColumnIndex;
                 bool isCheckCol = dgv.Columns[e.ColumnIndex] is DataGridViewCheckBoxColumn;
+
+                // 复制整列 / 粘贴整列只在可输入的文字列显示
+                miCopyColH.Visible = !isCheckCol;
+                miPasteColH.Visible = !isCheckCol;
 
                 miAsc.Enabled = !isCheckCol;
                 miDesc.Enabled = !isCheckCol;
@@ -1718,6 +1732,68 @@ namespace 视频内容制作与多平台发布进度管理表
             }
 
             try { Clipboard.SetText(sb.ToString()); } catch { }
+        }
+
+        // 复制整列（不含表头）
+        private void CopyColumn(int colIndex)
+        {
+            if (colIndex < 0 || colIndex >= dgv.Columns.Count) return;
+            DataGridViewColumn col = dgv.Columns[colIndex];
+            if (col is DataGridViewCheckBoxColumn) return;   // 勾选列不复制
+
+            StringBuilder sb = new StringBuilder();
+            foreach (DataGridViewRow row in dgv.Rows)
+            {
+                if (row.IsNewRow) continue;
+                sb.Append(Convert.ToString(row.Cells[col.Index].Value) ?? "");
+                sb.AppendLine();
+            }
+
+            try { Clipboard.SetText(sb.ToString()); } catch { }
+        }
+
+        // 粘贴整列（从选区最上面那行开始向下铺；行不够自动补行）
+        private void PasteColumn(int colIndex)
+        {
+            if (colIndex < 0 || colIndex >= dgv.Columns.Count) return;
+            DataGridViewColumn col = dgv.Columns[colIndex];
+            if (col is DataGridViewCheckBoxColumn) return;   // 勾选列不粘贴
+
+            string text = "";
+            try { text = Clipboard.GetText(); } catch { }
+            if (string.IsNullOrEmpty(text))
+            {
+                MessageBox.Show("剪贴板里没有文本内容。");
+                return;
+            }
+
+            string[] lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            if (lines.Length > 0 && lines[lines.Length - 1] == "")
+                lines = lines.Take(lines.Length - 1).ToArray();
+
+            int startRow = 0;
+            var sel = dgv.SelectedCells.Cast<DataGridViewCell>().Where(c => c.RowIndex >= 0).ToList();
+            if (sel.Count > 0) startRow = sel.Min(c => c.RowIndex);
+
+            PushUndo();
+            dgv.EndEdit();
+
+            while (dgv.Rows.Count < startRow + lines.Length)
+                AddNewRow();
+
+            string cn = col.Name;
+            int endRow = startRow + lines.Length - 1;
+
+            mergeCells.RemoveAll(m => m.ColNames.Contains(cn) && !(m.RowEnd < startRow || m.RowStart > endRow));
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                int r = startRow + i;
+                dgv.Rows[r].Cells[col.Index].Value = lines[i];
+            }
+
+            MarkDirty();
+            dgv.Invalidate();
         }
 
         private void PasteFromClipboard()
