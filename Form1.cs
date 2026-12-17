@@ -57,13 +57,46 @@ namespace 视频内容制作与多平台发布进度管理表
         {
             public int RowStart;
             public int RowEnd;
-            public List<string> ColNames;   // 按显示顺序存放列的内部名
+            public List<string> ColNames;
         }
         private List<MergeCell> mergeCells = new List<MergeCell>();
+
+        // ===== 撤销 / 重做（最多 30 步） =====
+        private const int MaxUndoSteps = 30;
+        private class ColSnap { public string Name, Header; public bool IsCheck; public int Width; }
+        private class SheetSnapshot
+        {
+            public List<ColSnap> Cols = new List<ColSnap>();
+            public List<object[]> Rows = new List<object[]>();
+            public List<MergeCell> Merges = new List<MergeCell>();
+        }
+        private List<SheetSnapshot> undoStack = new List<SheetSnapshot>();
+        private List<SheetSnapshot> redoStack = new List<SheetSnapshot>();
 
         public Form1()
         {
             InitUI();
+        }
+
+        // ===== 命令键处理（不会发出系统提示音） =====
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == (Keys.Control | Keys.S))
+            {
+                SaveCurrentSheetQuietly();
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.Z))
+            {
+                Undo();
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.Y))
+            {
+                Redo();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
         }
 
         // ===== 美化 =====
@@ -149,7 +182,6 @@ namespace 视频内容制作与多平台发布进度管理表
             Button btnImport = MakeButton("导入Excel", 86);
             Label sep3 = MakeSep();
 
-            // 重置 / 删除：红色警示按钮
             StyleDangerButton(btnReset);
             StyleDangerButton(btnDelSheet);
 
@@ -171,7 +203,7 @@ namespace 视频内容制作与多平台发布进度管理表
             };
             cboProject.SelectedIndexChanged += (s, e) => ProjectCombo_SelectedIndexChanged();
 
-            btnAddRow.Click += (s, e) => AddNewRow();
+            btnAddRow.Click += (s, e) => { PushUndo(); AddNewRow(); };
             btnAddCol.Click += (s, e) => AddNewColumn();
             btnDelRow.Click += (s, e) => DeleteSelectedRows();
             btnReset.Click += (s, e) => ResetCurrentTemplate();
@@ -200,7 +232,7 @@ namespace 视频内容制作与多平台发布进度管理表
                 AllowUserToOrderColumns = false,
                 RowHeadersVisible = false,
                 BackgroundColor = Color.White,
-                SelectionMode = DataGridViewSelectionMode.CellSelect,   // 像 Excel 一样可框选
+                SelectionMode = DataGridViewSelectionMode.CellSelect,
                 MultiSelect = true,
                 ColumnHeadersVisible = true,
                 ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
@@ -212,7 +244,8 @@ namespace 视频内容制作与多平台发布进度管理表
                 BorderStyle = BorderStyle.None,
                 RowTemplate = { Height = 36 },
                 AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None,
-                EditMode = DataGridViewEditMode.EditOnKeystrokeOrF2
+                EditMode = DataGridViewEditMode.EditOnKeystrokeOrF2,
+                ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableWithoutHeaderText
             };
 
             dgv.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(100, 133, 190);
@@ -236,6 +269,18 @@ namespace 视频内容制作与多平台发布进度管理表
             dgv.MouseDown += Dgv_MouseDown;
             dgv.MouseMove += Dgv_MouseMove;
             dgv.MouseUp += Dgv_MouseUp;
+
+            dgv.CellBeginEdit += (s, e) => PushUndo();
+
+            dgv.KeyDown += (s, e) =>
+            {
+                if (e.Control && e.KeyCode == Keys.V)
+                {
+                    PasteFromClipboard();
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                }
+            };
 
             // ===== 未保存标记 =====
             dgv.CellValueChanged += (s, e) => MarkDirty();
@@ -335,31 +380,50 @@ namespace 视频内容制作与多平台发布进度管理表
 
             // ===== 单元格右键菜单 =====
             ContextMenuStrip cellMenu = new ContextMenuStrip();
+            ToolStripMenuItem miUndo = new ToolStripMenuItem("撤销(&U)");
+            miUndo.ShortcutKeyDisplayString = "Ctrl+Z";
+            ToolStripMenuItem miRedo = new ToolStripMenuItem("重做(&R)");
+            miRedo.ShortcutKeyDisplayString = "Ctrl+Y";
+            ToolStripSeparator sepUndo = new ToolStripSeparator();
+
             ToolStripMenuItem miCheck = new ToolStripMenuItem("打钩（本列）");
             ToolStripMenuItem miUncheck = new ToolStripMenuItem("取消打钩（本列）");
             ToolStripMenuItem miCheckAll = new ToolStripMenuItem("全部打钩（所有勾选列）");
             ToolStripMenuItem miUncheckAll = new ToolStripMenuItem("全部取消（所有勾选列）");
             ToolStripSeparator sepCell = new ToolStripSeparator();
+            ToolStripMenuItem miCopyCells = new ToolStripMenuItem("复制");
+            ToolStripMenuItem miPasteCells = new ToolStripMenuItem("粘贴");
+            ToolStripSeparator sepCopy = new ToolStripSeparator();
             ToolStripMenuItem miMergeCells = new ToolStripMenuItem("合并单元格");
             ToolStripMenuItem miSplitCells = new ToolStripMenuItem("拆分单元格");
             ToolStripSeparator sepMerge = new ToolStripSeparator();
             ToolStripMenuItem miDelRows = new ToolStripMenuItem("删除选中行");
             ToolStripMenuItem miClearCells = new ToolStripMenuItem("清除内容");
 
+            miUndo.Click += (s, e) => Undo();
+            miRedo.Click += (s, e) => Redo();
             miCheck.Click += (s, e) => SetCheckForSelection(true, false);
             miUncheck.Click += (s, e) => SetCheckForSelection(false, false);
             miCheckAll.Click += (s, e) => SetCheckForSelection(true, true);
             miUncheckAll.Click += (s, e) => SetCheckForSelection(false, true);
+            miCopyCells.Click += (s, e) => CopySelectedCells();
+            miPasteCells.Click += (s, e) => PasteFromClipboard();
             miMergeCells.Click += (s, e) => MergeSelectedCells();
             miSplitCells.Click += (s, e) => SplitSelectedCells();
             miDelRows.Click += (s, e) => DeleteSelectedRows();
             miClearCells.Click += (s, e) => ClearSelectedCells();
 
+            cellMenu.Items.Add(miUndo);
+            cellMenu.Items.Add(miRedo);
+            cellMenu.Items.Add(sepUndo);
             cellMenu.Items.Add(miCheck);
             cellMenu.Items.Add(miUncheck);
             cellMenu.Items.Add(miCheckAll);
             cellMenu.Items.Add(miUncheckAll);
             cellMenu.Items.Add(sepCell);
+            cellMenu.Items.Add(miCopyCells);
+            cellMenu.Items.Add(miPasteCells);
+            cellMenu.Items.Add(sepCopy);
             cellMenu.Items.Add(miMergeCells);
             cellMenu.Items.Add(miSplitCells);
             cellMenu.Items.Add(sepMerge);
@@ -390,6 +454,9 @@ namespace 视频内容制作与多平台发布进度管理表
 
                 checkMenuCol = e.ColumnIndex;
 
+                miUndo.Enabled = undoStack.Count > 0;
+                miRedo.Enabled = redoStack.Count > 0;
+
                 miCheck.Visible = isCheckCol;
                 miUncheck.Visible = isCheckCol;
                 miCheckAll.Visible = isCheckCol;
@@ -398,6 +465,7 @@ namespace 视频内容制作与多平台发布进度管理表
 
                 miMergeCells.Visible = !isCheckCol;
                 miSplitCells.Visible = !isCheckCol;
+                sepCopy.Visible = !isCheckCol;
                 sepMerge.Visible = !isCheckCol;
 
                 cellMenu.Show(dgv, dgv.PointToClient(Cursor.Position));
@@ -477,9 +545,10 @@ namespace 视频内容制作与多平台发布进度管理表
                 if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
                 if (!(dgv.Columns[e.ColumnIndex] is DataGridViewCheckBoxColumn)) return;
 
+                PushUndo();
+
                 List<int> rows = pendingCheckRows;
                 pendingCheckRows = null;
-                if (rows == null || rows.Count <= 1) return;
 
                 int clickedRow = e.RowIndex;
                 int clickedCol = e.ColumnIndex;
@@ -492,13 +561,16 @@ namespace 视频内容制作与多平台发布进度管理表
 
                     bool val = Convert.ToBoolean(dgv.Rows[clickedRow].Cells[clickedCol].Value ?? false);
 
-                    foreach (int r in rows)
+                    if (rows != null && rows.Count > 1)
                     {
-                        if (r < 0 || r >= dgv.Rows.Count) continue;
-                        foreach (DataGridViewColumn c in dgv.Columns)
+                        foreach (int r in rows)
                         {
-                            if (c is DataGridViewCheckBoxColumn)
-                                dgv.Rows[r].Cells[c.Index].Value = val;
+                            if (r < 0 || r >= dgv.Rows.Count) continue;
+                            foreach (DataGridViewColumn c in dgv.Columns)
+                            {
+                                if (c is DataGridViewCheckBoxColumn)
+                                    dgv.Rows[r].Cells[c.Index].Value = val;
+                            }
                         }
                     }
 
@@ -529,6 +601,111 @@ namespace 视频内容制作与多平台发布进度管理表
             mainContainer.BringToFront();
 
             LoadProjects();
+        }
+
+        // ===== 撤销 / 重做（最多 30 步） =====
+        private SheetSnapshot CaptureSnapshot()
+        {
+            var s = new SheetSnapshot();
+            var cols = ColumnsInDisplayOrder().ToList();
+
+            foreach (var c in cols)
+                s.Cols.Add(new ColSnap
+                {
+                    Name = c.Name,
+                    Header = c.HeaderText,
+                    IsCheck = c is DataGridViewCheckBoxColumn,
+                    Width = c.Width
+                });
+
+            foreach (DataGridViewRow r in dgv.Rows)
+            {
+                if (r.IsNewRow) continue;
+                object[] vals = new object[cols.Count];
+                for (int i = 0; i < cols.Count; i++)
+                {
+                    var col = cols[i];
+                    object v = r.Cells[col.Index].Value;
+                    if (col is DataGridViewCheckBoxColumn) vals[i] = Convert.ToBoolean(v ?? false);
+                    else vals[i] = Convert.ToString(v) ?? "";
+                }
+                s.Rows.Add(vals);
+            }
+
+            foreach (var m in mergeCells)
+                s.Merges.Add(new MergeCell
+                {
+                    RowStart = m.RowStart,
+                    RowEnd = m.RowEnd,
+                    ColNames = new List<string>(m.ColNames)
+                });
+
+            return s;
+        }
+
+        private void ApplySnapshot(SheetSnapshot s)
+        {
+            if (s == null) return;
+            bool oldLoading = isLoadingSheet;
+            isLoadingSheet = true;
+            try
+            {
+                mergeCells.Clear();
+                dgv.Columns.Clear();
+                foreach (var cs in s.Cols)
+                    AddColDef(cs.Name, cs.Header, cs.IsCheck, cs.Width);
+
+                dgv.Rows.Clear();
+                foreach (var row in s.Rows)
+                {
+                    List<object> vals = new List<object>();
+                    for (int i = 0; i < dgv.Columns.Count; i++)
+                        vals.Add(i < row.Length ? row[i] : "");
+                    dgv.Rows.Add(vals.ToArray());
+                }
+
+                foreach (var m in s.Merges)
+                    mergeCells.Add(new MergeCell
+                    {
+                        RowStart = m.RowStart,
+                        RowEnd = m.RowEnd,
+                        ColNames = new List<string>(m.ColNames)
+                    });
+
+                dgv.Invalidate();
+            }
+            finally { isLoadingSheet = oldLoading; }
+        }
+
+        private void PushUndo()
+        {
+            if (isLoadingSheet) return;
+            undoStack.Add(CaptureSnapshot());
+            while (undoStack.Count > MaxUndoSteps)
+                undoStack.RemoveAt(0);
+            redoStack.Clear();
+        }
+
+        private void Undo()
+        {
+            if (undoStack.Count == 0) return;
+            try { dgv.EndEdit(); } catch { }
+            redoStack.Add(CaptureSnapshot());
+            SheetSnapshot snap = undoStack[undoStack.Count - 1];
+            undoStack.RemoveAt(undoStack.Count - 1);
+            ApplySnapshot(snap);
+            MarkDirty();
+        }
+
+        private void Redo()
+        {
+            if (redoStack.Count == 0) return;
+            try { dgv.EndEdit(); } catch { }
+            undoStack.Add(CaptureSnapshot());
+            SheetSnapshot snap = redoStack[redoStack.Count - 1];
+            redoStack.RemoveAt(redoStack.Count - 1);
+            ApplySnapshot(snap);
+            MarkDirty();
         }
 
         // ===== 合并单元格（任意矩形） =====
@@ -598,11 +775,11 @@ namespace 视频内容制作与多平台发布进度管理表
             }
             if (colNames.Count == 0) return;
 
-            // 去掉与本次范围重叠的旧合并
+            PushUndo();
+
             mergeCells.RemoveAll(m => !(m.RowEnd < r1 || m.RowStart > r2)
                                       && m.ColNames.Any(n => colNames.Contains(n)));
 
-            // 取区域内第一个非空值
             string val = "";
             for (int r = r1; r <= r2 && val == ""; r++)
             {
@@ -632,7 +809,6 @@ namespace 视频内容制作与多平台发布进度管理表
             dgv.Invalidate();
         }
 
-        // 拆分：支持在合并大格子里框选一部分再拆
         private void SplitSelectedCells()
         {
             var selCells = dgv.SelectedCells.Cast<DataGridViewCell>()
@@ -669,6 +845,8 @@ namespace 视频内容制作与多平台发布进度管理表
                 return;
             }
 
+            PushUndo();
+
             foreach (var m in targets)
             {
                 int ir1 = Math.Max(m.RowStart, sRow1);
@@ -684,7 +862,6 @@ namespace 视频内容制作与多平台发布进度管理表
 
                 if (wholeRows && wholeCols)
                 {
-                    // 整块都选中 → 全部拆开
                 }
                 else if (wholeCols)
                 {
@@ -702,28 +879,24 @@ namespace 视频内容制作与多平台发布进度管理表
                     if (last < m.ColNames.Count - 1)
                         mergeCells.Add(new MergeCell { RowStart = m.RowStart, RowEnd = m.RowEnd, ColNames = m.ColNames.GetRange(last + 1, m.ColNames.Count - last - 1) });
                 }
-                else
-                {
-                    // 只选了内部一部分（非整行/整列）→ 整块取消合并
-                }
             }
 
             MarkDirty();
             dgv.Invalidate();
         }
 
-        // 清除选中单元格的内容（不删行）
         private void ClearSelectedCells()
         {
             if (dgv.SelectedCells.Count == 0 && dgv.CurrentCell == null) return;
-
-            dgv.EndEdit();
 
             List<DataGridViewCell> cells = new List<DataGridViewCell>();
             foreach (DataGridViewCell c in dgv.SelectedCells)
                 if (c.RowIndex >= 0) cells.Add(c);
             if (cells.Count == 0 && dgv.CurrentCell != null)
                 cells.Add(dgv.CurrentCell);
+
+            PushUndo();
+            dgv.EndEdit();
 
             foreach (var c in cells)
             {
@@ -737,7 +910,114 @@ namespace 视频内容制作与多平台发布进度管理表
             dgv.Invalidate();
         }
 
-        // ===== 未保存标记 / 保存询问 =====
+        private void CopySelectedCells()
+        {
+            var cells = dgv.SelectedCells.Cast<DataGridViewCell>()
+                            .Where(c => c.RowIndex >= 0 && c.ColumnIndex >= 0).ToList();
+            if (cells.Count == 0 && dgv.CurrentCell != null)
+                cells.Add(dgv.CurrentCell);
+            if (cells.Count == 0) return;
+
+            int r1 = cells.Min(c => c.RowIndex), r2 = cells.Max(c => c.RowIndex);
+            int d1 = cells.Min(c => dgv.Columns[c.ColumnIndex].DisplayIndex);
+            int d2 = cells.Max(c => dgv.Columns[c.ColumnIndex].DisplayIndex);
+
+            StringBuilder sb = new StringBuilder();
+            for (int r = r1; r <= r2; r++)
+            {
+                for (int d = d1; d <= d2; d++)
+                {
+                    DataGridViewColumn col = ColumnAtDisplayIndex(d);
+                    if (col == null) continue;
+
+                    DataGridViewCell cell = dgv.Rows[r].Cells[col.Index];
+                    string v;
+                    if (col is DataGridViewCheckBoxColumn)
+                        v = Convert.ToBoolean(cell.Value ?? false) ? "TRUE" : "FALSE";
+                    else
+                        v = Convert.ToString(cell.Value) ?? "";
+
+                    sb.Append(v);
+                    if (d < d2) sb.Append('\t');
+                }
+                sb.AppendLine();
+            }
+
+            try { Clipboard.SetText(sb.ToString()); } catch { }
+        }
+
+        private void PasteFromClipboard()
+        {
+            string text = "";
+            try { text = Clipboard.GetText(); } catch { }
+            if (string.IsNullOrEmpty(text))
+            {
+                MessageBox.Show("剪贴板里没有文本内容。");
+                return;
+            }
+
+            string[] lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            if (lines.Length > 0 && lines[lines.Length - 1] == "")
+                lines = lines.Take(lines.Length - 1).ToArray();
+
+            int startRow = dgv.CurrentCell != null ? dgv.CurrentCell.RowIndex : 0;
+            int startCol = dgv.CurrentCell != null ? dgv.CurrentCell.ColumnIndex : 0;
+
+            int maxCols = lines.Max(l => l.Split('\t').Length);
+            if (maxCols > dgv.Columns.Count - startCol)
+            {
+                MessageBox.Show("列数不够：请先用「+ 新增平台/列」增加列后再粘贴（超出部分已忽略）。");
+                maxCols = dgv.Columns.Count - startCol;
+                if (maxCols <= 0) return;
+            }
+
+            PushUndo();
+            dgv.EndEdit();
+
+            while (dgv.Rows.Count < startRow + lines.Length)
+                AddNewRow();
+
+            int endRow = startRow + lines.Length - 1;
+            int endCol = startCol + maxCols - 1;
+            mergeCells.RemoveAll(m =>
+                !(m.RowEnd < startRow || m.RowStart > endRow) &&
+                m.ColNames.Any(cn =>
+                {
+                    var col = dgv.Columns[cn];
+                    return col != null && col.Index >= startCol && col.Index <= endCol;
+                }));
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string[] parts = lines[i].Split('\t');
+                for (int j = 0; j < parts.Length && j < maxCols; j++)
+                {
+                    int r = startRow + i;
+                    int c = startCol + j;
+                    DataGridViewColumn col = dgv.Columns[c];
+                    DataGridViewCell cell = dgv.Rows[r].Cells[c];
+
+                    if (col is DataGridViewCheckBoxColumn)
+                    {
+                        string v = parts[j].Trim();
+                        bool b = v == "1"
+                                 || v.Equals("true", StringComparison.OrdinalIgnoreCase)
+                                 || v == "√" || v == "✓" || v == "☑" || v == "是";
+                        cell.Value = b;
+                    }
+                    else
+                    {
+                        cell.Value = parts[j];
+                    }
+                }
+            }
+
+            MarkDirty();
+            dgv.Invalidate();
+            MessageBox.Show($"已粘贴 {lines.Length} 行。");
+        }
+
+        // ===== 未保存标记 / 保存 =====
         private void MarkDirty()
         {
             if (isLoadingSheet) return;
@@ -766,6 +1046,25 @@ namespace 视频内容制作与多平台发布进度管理表
             {
                 MessageBox.Show("保存失败：" + ex.Message);
                 return false;
+            }
+        }
+
+        // 静默保存当前表（快捷键 Ctrl+S 用，不弹提示框）
+        private void SaveCurrentSheetQuietly()
+        {
+            string name = bottomTabs.SelectedTab?.Text ?? currentSheetName;
+            if (string.IsNullOrWhiteSpace(name)) return;
+
+            try
+            {
+                WriteSheetXlsx(GetSheetFile(name));
+                currentSheetName = name;
+                isDirty = false;
+                UpdateTitle();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("保存失败：" + ex.Message);
             }
         }
 
@@ -1133,7 +1432,6 @@ namespace 视频内容制作与多平台发布进度管理表
                 DataGridViewCell curCell = dgv.Rows[e.RowIndex].Cells[e.ColumnIndex];
                 bool sel = curCell.Selected;
 
-                // 整块是否都被选中
                 bool allSel = true;
                 for (int rr = mc.RowStart; rr <= mc.RowEnd && allSel; rr++)
                 {
@@ -1254,6 +1552,8 @@ namespace 视频内容制作与多平台发布进度管理表
                 datePopup.Close();
                 datePopup = null;
             }
+
+            PushUndo();
 
             Rectangle cellRect = dgv.GetCellDisplayRectangle(colIndex, rowIndex, false);
             DateTime currentDate = DateTime.Today;
@@ -1422,7 +1722,6 @@ namespace 视频内容制作与多平台发布进度管理表
                     r++;
                 }
 
-                // 导出的 Excel 也做成真正的合并单元格
                 foreach (var m in mergeCells)
                 {
                     int firstPos = -1, lastPos = -1;
@@ -1445,7 +1744,6 @@ namespace 视频内容制作与多平台发布进度管理表
                 }
                 meta.Visibility = XLWorksheetVisibility.VeryHidden;
 
-                // 合并区域
                 var mg = wb.Worksheets.Add("_merge");
                 int mr = 1;
                 for (int i = 0; i < mergeCells.Count; i++)
@@ -1630,6 +1928,8 @@ namespace 视频内容制作与多平台发布进度管理表
                 isLoadingSheet = false;
                 isDirty = false;
                 UpdateTitle();
+                undoStack.Clear();
+                redoStack.Clear();
             }
         }
 
@@ -1720,6 +2020,9 @@ namespace 视频内容制作与多平台发布进度管理表
             var dr = MessageBox.Show("这一列要作为【勾选框】吗？\n是=勾选框\n否=普通文字列", "列类型", MessageBoxButtons.YesNoCancel);
             if (dr == DialogResult.Cancel) return;
             bool isCheck = (dr == DialogResult.Yes);
+
+            PushUndo();
+
             string internalName = "Col_" + DateTime.Now.Ticks;
             AddColDef(internalName, colName, isCheck, isCheck ? 70 : 110);
             foreach (DataGridViewRow row in dgv.Rows)
@@ -1734,6 +2037,7 @@ namespace 视频内容制作与多平台发布进度管理表
             string newHeader = Prompt("请输入新的列名：", dgv.Columns[colIndex].HeaderText);
             if (!string.IsNullOrWhiteSpace(newHeader))
             {
+                PushUndo();
                 dgv.Columns[colIndex].HeaderText = newHeader;
                 MarkDirty();
             }
@@ -1747,6 +2051,7 @@ namespace 视频内容制作与多平台发布进度管理表
             string newHeader = Prompt("请输入新的列名：", oldHeader);
             if (string.IsNullOrWhiteSpace(newHeader) || newHeader == oldHeader) return;
 
+            PushUndo();
             dgv.Columns[colIndex].HeaderText = newHeader;
             MarkDirty();
         }
@@ -1782,6 +2087,8 @@ namespace 视频内容制作与多平台发布进度管理表
             var rows = GetSelectedRows();
             if (rows.Count == 0) { MessageBox.Show("请先选中要删除的行！"); return; }
 
+            PushUndo();
+
             dgv.EndEdit();
             foreach (int r in rows.OrderByDescending(x => x))
             {
@@ -1803,6 +2110,8 @@ namespace 视频内容制作与多平台发布进度管理表
                 if (checkMenuCol < 0 || checkMenuCol >= dgv.Columns.Count) return;
                 if (!(dgv.Columns[checkMenuCol] is DataGridViewCheckBoxColumn)) return;
             }
+
+            PushUndo();
 
             dgv.EndEdit();
             foreach (int r in rows)
@@ -1837,6 +2146,8 @@ namespace 视频内容制作与多平台发布进度管理表
             if (dr == DialogResult.Cancel) return;
             bool isCheck = (dr == DialogResult.Yes);
 
+            PushUndo();
+
             string internalName = "Col_" + DateTime.Now.Ticks;
             AddColDef(internalName, colName, isCheck, isCheck ? 70 : 110);
 
@@ -1860,6 +2171,8 @@ namespace 视频内容制作与多平台发布进度管理表
             string colName = dgv.Columns[colIndex].Name;
 
             if (MessageBox.Show($"确定删除列【{header}】？", "确认", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+
+            PushUndo();
 
             dgv.EndEdit();
             dgv.Columns.RemoveAt(colIndex);
@@ -1926,6 +2239,8 @@ namespace 视频内容制作与多平台发布进度管理表
                 .ThenBy(v => keyOf(v), cmp)
                 .ToList();
 
+            PushUndo();
+
             dgv.Rows.Clear();
             foreach (var v in sorted) dgv.Rows.Add(v);
 
@@ -1939,6 +2254,8 @@ namespace 视频内容制作与多平台发布进度管理表
             if (MessageBox.Show("确定要重置当前表吗？\n当前表的所有内容都会被清空为 30 行空白！",
                     "确认重置", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
                 return;
+
+            PushUndo();
 
             mergeCells.Clear();
             SetupDefaultColumns();
@@ -1971,6 +2288,8 @@ namespace 视频内容制作与多平台发布进度管理表
             for (int i = 0; i < 30; i++) AddNewRow();
             isDirty = false;
             UpdateTitle();
+            undoStack.Clear();
+            redoStack.Clear();
             SaveSheetOrder();
         }
 
