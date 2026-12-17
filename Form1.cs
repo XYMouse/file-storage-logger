@@ -21,11 +21,18 @@ namespace 视频内容制作与多平台发布进度管理表
 
         // ===== 项目选择 =====
         private ComboBox cboProject;
+        private ToolTip tipProjects;
         private string currentProject = "默认项目";
         private bool suppressProjectChange = false;
         private const string ItemNewProject = "＋ 新建项目…";
         private const string ItemRenameProject = "✎ 重命名当前项目…";
         private const string ItemDeleteProject = "✖ 删除当前项目…";
+        private const string ItemMoveUp = "↑ 上移当前项目";
+        private const string ItemMoveDown = "↓ 下移当前项目";
+        private const string ItemMoveFirst = "⤒ 移到最前";
+        private const string ItemMoveLast = "⤓ 移到最后";
+        private const string ItemSep = "──────────────";
+        private string ProjectOrderFile => Path.Combine(projectsRoot, "projects_order.txt");
 
         // ===== 未保存标记 =====
         private bool isDirty = false;
@@ -165,7 +172,7 @@ namespace 视频内容制作与多平台发布进度管理表
                 ForeColor = primary ? Color.White : Color.FromArgb(60, 70, 90),
                 Font = new Font("微软雅黑", 9F),
                 Cursor = Cursors.Hand,
-                Margin = new Padding(0, 0, 8, 0),
+                Margin = new Padding(0, 14, 8, 0),
                 TabStop = false
             };
             b.FlatAppearance.BorderSize = 1;
@@ -188,7 +195,7 @@ namespace 视频内容制作与多平台发布进度管理表
                 ForeColor = Color.FromArgb(60, 70, 90),
                 Font = font,
                 Cursor = Cursors.Hand,
-                Margin = new Padding(0, 3, 4, 0),
+                Margin = new Padding(0, 1, 4, 0),
                 TabStop = false
             };
             b.FlatAppearance.BorderSize = 1;
@@ -198,6 +205,58 @@ namespace 视频内容制作与多平台发布进度管理表
             return b;
         }
 
+        // 项目移动用的小按钮（⇤ ↑ ↓ ⇥）
+        private Button MakeProjBtn(string text)
+        {
+            var b = new Button
+            {
+                Text = text,
+                Width = 24,
+                Height = 22,
+                FlatStyle = FlatStyle.Flat,
+                UseVisualStyleBackColor = false,
+                BackColor = Color.White,
+                ForeColor = Color.FromArgb(60, 70, 90),
+                Font = new Font("Segoe UI Symbol", 10.5F),
+                Cursor = Cursors.Hand,
+                TabStop = false,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            };
+            b.FlatAppearance.BorderSize = 1;
+            b.FlatAppearance.BorderColor = Color.FromArgb(214, 221, 232);
+            b.FlatAppearance.MouseOverBackColor = Color.FromArgb(240, 246, 255);
+            b.FlatAppearance.MouseDownBackColor = Color.FromArgb(226, 237, 255);
+            return b;
+        }
+
+        // 把控件包进固定高度的小面板并垂直居中（用于格式条对齐）
+        private Panel WrapCentered(Control c, int height = 30)
+        {
+            int w = c.Width;
+
+            if (c is Label)
+            {
+                w = TextRenderer.MeasureText(c.Text, c.Font).Width + 4;
+                c.AutoSize = false;
+                c.Width = w;
+                c.Height = 20;
+            }
+
+            Panel p = new Panel
+            {
+                Width = w,
+                Height = height,
+                BackColor = Color.Transparent,
+                Margin = new Padding(0, 1, 6, 0)
+            };
+
+            int h = c is ComboBox ? ((ComboBox)c).PreferredHeight : c.Height;
+            c.Location = new Point(0, Math.Max(0, (height - h) / 2));
+            p.Controls.Add(c);
+            return p;
+        }
+
         private Label MakeSep()
         {
             return new Label
@@ -205,7 +264,7 @@ namespace 视频内容制作与多平台发布进度管理表
                 Width = 1,
                 Height = 22,
                 BackColor = Color.FromArgb(228, 233, 242),
-                Margin = new Padding(6, 6, 14, 0)
+                Margin = new Padding(6, 20, 14, 0)
             };
         }
 
@@ -243,8 +302,8 @@ namespace 视频内容制作与多平台发布进度管理表
             FlowLayoutPanel topPanel = new FlowLayoutPanel
             {
                 Dock = DockStyle.Top,
-                Height = 54,
-                Padding = new Padding(12, 10, 12, 10),
+                Height = 74,
+                Padding = new Padding(12, 6, 12, 6),
                 BackColor = Color.White,
                 WrapContents = false
             };
@@ -277,17 +336,83 @@ namespace 视频内容制作与多平台发布进度管理表
                 AutoSize = true,
                 ForeColor = Color.FromArgb(60, 70, 90),
                 Font = new Font("微软雅黑", 9F),
-                Margin = new Padding(6, 9, 2, 0)
+                Margin = new Padding(6, 8, 2, 0)
             };
 
             cboProject = new ComboBox
             {
-                Width = 170,
+                Width = 190,
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Font = new Font("微软雅黑", 9F),
-                Margin = new Padding(0, 5, 0, 0)
+                Margin = new Padding(0)
             };
             cboProject.SelectedIndexChanged += (s, e) => ProjectCombo_SelectedIndexChanged();
+
+            // 项目下拉：自绘（用于画分隔线）
+            cboProject.DrawMode = DrawMode.OwnerDrawFixed;
+            cboProject.DrawItem += (s, e) =>
+            {
+                if (e.Index < 0) return;
+
+                string txt = cboProject.Items[e.Index].ToString();
+
+                if (txt == ItemSep)
+                {
+                    using (SolidBrush b = new SolidBrush(cboProject.BackColor))
+                        e.Graphics.FillRectangle(b, e.Bounds);
+                    using (Pen p = new Pen(Color.FromArgb(214, 221, 232)))
+                    {
+                        int y = e.Bounds.Top + e.Bounds.Height / 2;
+                        e.Graphics.DrawLine(p, e.Bounds.Left + 6, y, e.Bounds.Right - 6, y);
+                    }
+                    return;
+                }
+
+                e.DrawBackground();
+                Color fc = ((e.State & DrawItemState.Selected) == DrawItemState.Selected)
+                    ? SystemColors.HighlightText
+                    : cboProject.ForeColor;
+                TextRenderer.DrawText(e.Graphics, txt, cboProject.Font, e.Bounds, fc,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+                e.DrawFocusRectangle();
+            };
+
+            // 项目区：上面是下拉框，下面是 4 个小按钮（⇤ ↑ ↓ ⇥）
+            Panel pnlProject = new Panel
+            {
+                Width = 190,
+                Height = 62,
+                Margin = new Padding(0, 0, 8, 0),
+                BackColor = Color.Transparent
+            };
+
+            cboProject.Dock = DockStyle.None;
+            cboProject.Location = new Point(0, 0);
+            cboProject.Width = 190;
+            pnlProject.Controls.Add(cboProject);
+
+            Button btnProjFirst = MakeProjBtn("⇤");
+            Button btnProjUp = MakeProjBtn("↑");
+            Button btnProjDown = MakeProjBtn("↓");
+            Button btnProjLast = MakeProjBtn("⇥");
+
+            btnProjFirst.Location = new Point(0, 30);
+            btnProjUp.Location = new Point(26, 30);
+            btnProjDown.Location = new Point(52, 30);
+            btnProjLast.Location = new Point(78, 30);
+
+            btnProjFirst.Click += (s, e) => MoveProjectTo(true);
+            btnProjUp.Click += (s, e) => MoveProject(-1);
+            btnProjDown.Click += (s, e) => MoveProject(1);
+            btnProjLast.Click += (s, e) => MoveProjectTo(false);
+
+            tipProjects = new ToolTip();
+            tipProjects.SetToolTip(btnProjFirst, "移到最前");
+            tipProjects.SetToolTip(btnProjUp, "上移当前项目");
+            tipProjects.SetToolTip(btnProjDown, "下移当前项目");
+            tipProjects.SetToolTip(btnProjLast, "移到最后");
+
+            pnlProject.Controls.AddRange(new Control[] { btnProjFirst, btnProjUp, btnProjDown, btnProjLast });
 
             btnAddRow.Click += (s, e) => AddNewRowsWithPrompt();
             btnAddCol.Click += (s, e) => AddNewColumnsWithPrompt();
@@ -305,7 +430,7 @@ namespace 视频内容制作与多平台发布进度管理表
                 btnRenameSheet, btnRenameCol, btnSave, btnExport, btnImport,
                 sep2,
                 btnReset, btnDelSheet,
-                sep3, lblProject, cboProject
+                sep3, lblProject, pnlProject
             });
 
             // ===== 第二行：格式工具栏 =====
@@ -328,7 +453,7 @@ namespace 视频内容制作与多平台发布进度管理表
                 Width = 140,
                 DropDownStyle = ComboBoxStyle.DropDown,
                 Font = new Font("微软雅黑", 9F),
-                Margin = new Padding(0, 2, 8, 0)
+                Margin = new Padding(0)
             };
             cboFontName.DropDownWidth = 220;
             cboFontName.MaxDropDownItems = 20;
@@ -363,7 +488,7 @@ namespace 视频内容制作与多平台发布进度管理表
                 Width = 60,
                 DropDownStyle = ComboBoxStyle.DropDown,
                 Font = new Font("微软雅黑", 9F),
-                Margin = new Padding(0, 2, 0, 0)
+                Margin = new Padding(0)
             };
             cboFontSize.Items.AddRange(new object[] {
                 "8", "9", "10", "11", "12", "14", "16", "18", "20", "24", "28", "36"
@@ -410,7 +535,7 @@ namespace 视频内容制作与多平台发布进度管理表
                 AutoSize = true,
                 ForeColor = Color.FromArgb(90, 100, 120),
                 Font = new Font("微软雅黑", 9F),
-                Margin = new Padding(0, 8, 4, 0)
+                Margin = new Padding(0)
             };
             Label lblFontSize = new Label
             {
@@ -418,21 +543,22 @@ namespace 视频内容制作与多平台发布进度管理表
                 AutoSize = true,
                 ForeColor = Color.FromArgb(90, 100, 120),
                 Font = new Font("微软雅黑", 9F),
-                Margin = new Padding(8, 8, 4, 0)
+                Margin = new Padding(0)
             };
 
-            cboFontName.Margin = new Padding(0, 2, 8, 0);
-            cboFontSize.Margin = new Padding(0, 2, 0, 0);
-            btnBold.Margin = new Padding(0, 3, 4, 0);
-            btnItalic.Margin = new Padding(0, 3, 4, 0);
-            btnUnderline.Margin = new Padding(0, 3, 4, 0);
-            btnBackColor.Margin = new Padding(0, 3, 6, 0);
-            btnForeColor.Margin = new Padding(0, 3, 6, 0);
-            btnEraseFmt.Margin = new Padding(0, 3, 0, 0);
+            // 按钮统一 30 高 + 上边距 1，竖线 24 高 + 上边距 4 → 全部中心在 16
+            btnBold.Margin = new Padding(0, 1, 4, 0);
+            btnItalic.Margin = new Padding(0, 1, 4, 0);
+            btnUnderline.Margin = new Padding(0, 1, 4, 0);
+            btnBackColor.Margin = new Padding(0, 1, 6, 0);
+            btnForeColor.Margin = new Padding(0, 1, 6, 0);
+            btnEraseFmt.Margin = new Padding(0, 1, 0, 0);
 
             fmtPanel.Controls.AddRange(new Control[] {
-                lblFontName, cboFontName,
-                lblFontSize, cboFontSize,
+                WrapCentered(lblFontName),
+                WrapCentered(cboFontName),
+                WrapCentered(lblFontSize),
+                WrapCentered(cboFontSize),
                 MakeFmtSep(),
                 btnBold, btnItalic, btnUnderline,
                 btnBackColor, btnForeColor, btnEraseFmt,
@@ -442,7 +568,7 @@ namespace 视频内容制作与多平台发布进度管理表
             Panel toolArea = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 98,
+                Height = 118,
                 BackColor = Color.White
             };
             toolArea.Controls.Add(fmtPanel);
@@ -1038,7 +1164,6 @@ namespace 视频内容制作与多平台发布进度管理表
             UpdateFormatBarFromSelection();
         }
 
-        // 直接用字体名（来自下拉列表）套用
         private void ApplyFontNameValue(string name)
         {
             if (string.IsNullOrWhiteSpace(name)) return;
@@ -1054,7 +1179,6 @@ namespace 视频内容制作与多平台发布进度管理表
             ApplyToSelection(f => f.FontName = realName);
         }
 
-        // 手动输入字体名回车时用（带校验）
         private void ApplyFontNameFromBar()
         {
             if (syncingFormatBar) return;
@@ -1664,7 +1788,6 @@ namespace 视频内容制作与多平台发布进度管理表
 
             MarkDirty();
             dgv.Invalidate();
-            // 粘贴成功不弹提示框
         }
 
         // ===== 未保存标记 / 保存 =====
@@ -1737,7 +1860,9 @@ namespace 视频内容制作与多平台发布进度管理表
 
         // ===== 项目相关 =====
         private bool IsSpecialProjectItem(string s)
-            => s == ItemNewProject || s == ItemRenameProject || s == ItemDeleteProject;
+            => s == ItemNewProject || s == ItemRenameProject || s == ItemDeleteProject
+               || s == ItemMoveUp || s == ItemMoveDown || s == ItemMoveFirst || s == ItemMoveLast
+               || s == ItemSep;
 
         private void LoadProjects()
         {
@@ -1761,8 +1886,14 @@ namespace 视频内容制作与多平台发布进度管理表
             var dirs = Directory.GetDirectories(projectsRoot)
                                 .Select(Path.GetFileName)
                                 .Where(x => !string.IsNullOrWhiteSpace(x))
-                                .OrderBy(x => x)
                                 .ToList();
+
+            var savedOrder = LoadProjectOrder();
+            dirs = dirs
+                .OrderBy(d => { int i = savedOrder.IndexOf(d); return i < 0 ? int.MaxValue : i; })
+                .ThenBy(d => d)
+                .ToList();
+
             if (dirs.Count == 0)
             {
                 Directory.CreateDirectory(Path.Combine(projectsRoot, "默认项目"));
@@ -1773,10 +1904,13 @@ namespace 视频内容制作与多平台发布进度管理表
             cboProject.Items.Clear();
             foreach (var d in dirs) cboProject.Items.Add(d);
             cboProject.Items.Add(ItemNewProject);
+            cboProject.Items.Add(ItemSep);
             cboProject.Items.Add(ItemRenameProject);
             cboProject.Items.Add(ItemDeleteProject);
             cboProject.SelectedItem = dirs.Contains(currentProject) ? currentProject : dirs[0];
             suppressProjectChange = false;
+
+            SaveProjectOrder(dirs);
 
             SwitchProject(cboProject.SelectedItem.ToString());
         }
@@ -1787,6 +1921,12 @@ namespace 视频内容制作与多平台发布进度管理表
 
             string sel = cboProject.SelectedItem?.ToString();
             if (string.IsNullOrEmpty(sel)) return;
+
+            if (sel == ItemSep)
+            {
+                RestoreProjectSelection();
+                return;
+            }
 
             if (!TrySaveBeforeLeave("切换项目"))
             {
@@ -1806,6 +1946,78 @@ namespace 视频内容制作与多平台发布进度管理表
             suppressProjectChange = true;
             cboProject.SelectedItem = currentProject;
             suppressProjectChange = false;
+        }
+
+        private List<string> GetRealProjectItems()
+        {
+            var real = new List<string>();
+            foreach (var it in cboProject.Items)
+            {
+                string s = it.ToString();
+                if (!IsSpecialProjectItem(s)) real.Add(s);
+            }
+            return real;
+        }
+
+        private void RebuildProjectCombo(List<string> real)
+        {
+            suppressProjectChange = true;
+            cboProject.Items.Clear();
+            foreach (var r in real) cboProject.Items.Add(r);
+            cboProject.Items.Add(ItemNewProject);
+            cboProject.Items.Add(ItemSep);
+            cboProject.Items.Add(ItemRenameProject);
+            cboProject.Items.Add(ItemDeleteProject);
+            cboProject.SelectedItem = currentProject;
+            suppressProjectChange = false;
+        }
+
+        // 上移 / 下移一格
+        private void MoveProject(int delta)
+        {
+            var real = GetRealProjectItems();
+            int idx = real.IndexOf(currentProject);
+            int ni = idx + delta;
+            if (idx < 0 || ni < 0 || ni >= real.Count) return;
+
+            string tmp = real[idx];
+            real[idx] = real[ni];
+            real[ni] = tmp;
+
+            RebuildProjectCombo(real);
+            SaveProjectOrder(real);
+        }
+
+        // 移到最前 / 移到最后
+        private void MoveProjectTo(bool first)
+        {
+            var real = GetRealProjectItems();
+            int idx = real.IndexOf(currentProject);
+            if (idx < 0) return;
+
+            real.RemoveAt(idx);
+            if (first) real.Insert(0, currentProject);
+            else real.Add(currentProject);
+
+            RebuildProjectCombo(real);
+            SaveProjectOrder(real);
+        }
+
+        private List<string> LoadProjectOrder()
+        {
+            try
+            {
+                if (File.Exists(ProjectOrderFile))
+                    return File.ReadAllLines(ProjectOrderFile, Encoding.UTF8)
+                               .Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+            }
+            catch { }
+            return new List<string>();
+        }
+
+        private void SaveProjectOrder(List<string> order)
+        {
+            try { File.WriteAllLines(ProjectOrderFile, order, Encoding.UTF8); } catch { }
         }
 
         private void CreateNewProject()
@@ -1831,7 +2043,9 @@ namespace 视频内容制作与多平台发布进度管理表
             Directory.CreateDirectory(Path.Combine(projectsRoot, name));
 
             suppressProjectChange = true;
-            cboProject.Items.Insert(cboProject.Items.Count - 3, name);
+            int insertAt = cboProject.Items.IndexOf(ItemNewProject);
+            if (insertAt < 0) insertAt = cboProject.Items.Count;
+            cboProject.Items.Insert(insertAt, name);
             cboProject.SelectedItem = name;
             suppressProjectChange = false;
 
@@ -1880,6 +2094,10 @@ namespace 视频内容制作与多平台发布进度管理表
                 baseDir = newDir;
                 orderFile = Path.Combine(baseDir, "sheet_order.txt");
 
+                var order = LoadProjectOrder();
+                int oi = order.IndexOf(oldName);
+                if (oi >= 0) { order[oi] = newName; SaveProjectOrder(order); }
+
                 MessageBox.Show($"项目已重命名为【{newName}】");
             }
             catch (Exception ex)
@@ -1908,6 +2126,10 @@ namespace 视频内容制作与多平台发布进度管理表
                 int idx = cboProject.Items.IndexOf(name);
                 if (idx >= 0) cboProject.Items.RemoveAt(idx);
                 suppressProjectChange = false;
+
+                var order = LoadProjectOrder();
+                order.Remove(name);
+                SaveProjectOrder(order);
 
                 string next = null;
                 foreach (var it in cboProject.Items)
@@ -2891,14 +3113,12 @@ namespace 视频内容制作与多平台发布进度管理表
 
             dgv.Rows.Insert(at, values.ToArray());
 
-            // 合并区域行号下移；插入点在区域中间则区域扩大
             foreach (var m in mergeCells)
             {
                 if (m.RowStart >= at) { m.RowStart++; m.RowEnd++; }
                 else if (m.RowEnd >= at) { m.RowEnd++; }
             }
 
-            // 单元格格式行号下移
             var newFmts = new Dictionary<string, CellFmt>();
             foreach (var kv in cellFmts)
             {
@@ -2957,7 +3177,6 @@ namespace 视频内容制作与多平台发布进度管理表
 
             PushUndo();
 
-            // 避免和已有「新列N」重名
             int startNo = 1;
             foreach (DataGridViewColumn c in dgv.Columns)
             {
