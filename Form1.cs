@@ -19,21 +19,22 @@ namespace 视频内容制作与多平台发布进度管理表
         private string baseDir = "VideoSheetsData";
         private string orderFile = "sheet_order.txt";
 
-        // ===== 项目选择 =====
-        private ComboBox cboProject;
+        // ===== 项目选择（列表，默认显示 3 行） =====
+        private ListBox lstProjects;
         private ToolTip tipProjects;
         private ToolTip tipFormat;
         private string currentProject = "默认项目";
         private bool suppressProjectChange = false;
-        private const string ItemNewProject = "＋ 新建项目…";
-        private const string ItemRenameProject = "✎ 重命名当前项目…";
-        private const string ItemDeleteProject = "✖ 删除当前项目…";
-        private const string ItemMoveUp = "↑ 上移当前项目";
-        private const string ItemMoveDown = "↓ 下移当前项目";
-        private const string ItemMoveFirst = "⤒ 移到最前";
-        private const string ItemMoveLast = "⤓ 移到最后";
-        private const string ItemSep = "──────────────";
         private string ProjectOrderFile => Path.Combine(projectsRoot, "projects_order.txt");
+
+        private const int ProjectVisibleRows = 3;
+        private const int ProjectRowHeight = 20;
+
+        // ===== 表头颜色（整条默认 + 单列） =====
+        private Color headerBackColor = Color.FromArgb(100, 133, 190);
+        private string HeaderColorFile => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "header_color.txt");
+        private Dictionary<string, Color> colHeaderColors = new Dictionary<string, Color>();
+        private string ColHeaderColorsFile => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "header_colors.txt");
 
         // ===== 未保存标记 =====
         private bool isDirty = false;
@@ -55,12 +56,8 @@ namespace 视频内容制作与多平台发布进度管理表
         private Form datePopup = null;
 
         // ===== 右键菜单作用的列 / 行 =====
-        private int checkMenuCol = -1;
         private int headerMenuCol = -1;
         private int contextRowIndex = -1;
-
-        // ===== 多选后左键点勾选框 =====
-        private List<int> pendingCheckRows = null;
 
         // ===== 合并单元格（任意矩形） =====
         private class MergeCell
@@ -81,6 +78,17 @@ namespace 视频内容制作与多平台发布进度管理表
             public Color? Fore;
         }
         private Dictionary<string, CellFmt> cellFmts = new Dictionary<string, CellFmt>();
+
+        // ===== 复制整列时附带列名 / 表头颜色 / 列宽 / 行高 / 单元格格式 =====
+        private class ColClipSnap
+        {
+            public string Header;
+            public Color? HeaderColor;
+            public int Width;
+            public List<int> RowHeights = new List<int>();
+            public Dictionary<int, CellFmt> Fmts = new Dictionary<int, CellFmt>();
+        }
+        private ColClipSnap colClip = null;
 
         // ===== 格式刷（复制列宽 / 行高 / 单元格格式） =====
         private class FmtSnap
@@ -206,7 +214,6 @@ namespace 视频内容制作与多平台发布进度管理表
             return b;
         }
 
-        // 项目移动用的小按钮（⇤ ↑ ↓ ⇥）
         private Button MakeProjBtn(string text)
         {
             var b = new Button
@@ -231,7 +238,6 @@ namespace 视频内容制作与多平台发布进度管理表
             return b;
         }
 
-        // 把控件包进固定高度的小面板并垂直居中（用于格式条对齐）
         private Panel WrapCentered(Control c, int height = 30)
         {
             int w = c.Width;
@@ -289,6 +295,113 @@ namespace 视频内容制作与多平台发布进度管理表
             b.FlatAppearance.MouseDownBackColor = Color.FromArgb(190, 45, 45);
         }
 
+        // ===== 表头颜色相关 =====
+        private void LoadHeaderColor()
+        {
+            try
+            {
+                if (File.Exists(HeaderColorFile))
+                {
+                    int argb;
+                    if (int.TryParse(File.ReadAllText(HeaderColorFile).Trim(), out argb))
+                        headerBackColor = Color.FromArgb(argb);
+                }
+            }
+            catch { }
+        }
+
+        private void SaveHeaderColor()
+        {
+            try { File.WriteAllText(HeaderColorFile, headerBackColor.ToArgb().ToString()); } catch { }
+        }
+
+        private void LoadColHeaderColors()
+        {
+            try
+            {
+                if (!File.Exists(ColHeaderColorsFile)) return;
+                foreach (var line in File.ReadAllLines(ColHeaderColorsFile, Encoding.UTF8))
+                {
+                    var p = line.Split('|');
+                    if (p.Length != 2) continue;
+                    int argb;
+                    if (int.TryParse(p[1], out argb))
+                        colHeaderColors[p[0]] = Color.FromArgb(argb);
+                }
+            }
+            catch { }
+        }
+
+        private void SaveColHeaderColors()
+        {
+            try
+            {
+                var lines = colHeaderColors.Select(kv => kv.Key + "|" + kv.Value.ToArgb().ToString());
+                File.WriteAllLines(ColHeaderColorsFile, lines, Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        private Color GetHeaderColor(int colIndex)
+        {
+            if (colIndex < 0 || colIndex >= dgv.Columns.Count) return headerBackColor;
+            Color c;
+            if (colHeaderColors.TryGetValue(dgv.Columns[colIndex].Name, out c)) return c;
+            return headerBackColor;
+        }
+
+        private Color HeaderForeColorFor(Color bg)
+        {
+            int lum = (int)(0.299 * bg.R + 0.587 * bg.G + 0.114 * bg.B);
+            return lum >= 150 ? Color.FromArgb(40, 45, 55) : Color.White;
+        }
+
+        private void ApplyHeaderColor()
+        {
+            dgv.ColumnHeadersDefaultCellStyle.BackColor = headerBackColor;
+            dgv.ColumnHeadersDefaultCellStyle.SelectionBackColor = headerBackColor;
+            dgv.ColumnHeadersDefaultCellStyle.ForeColor = HeaderForeColorFor(headerBackColor);
+            dgv.ColumnHeadersDefaultCellStyle.SelectionForeColor = HeaderForeColorFor(headerBackColor);
+            dgv.Invalidate();
+        }
+
+        private void PickHeaderBackColor()
+        {
+            using (var cd = new ColorDialog { FullOpen = true })
+            {
+                cd.Color = headerBackColor;
+                if (cd.ShowDialog() != DialogResult.OK) return;
+
+                headerBackColor = cd.Color;
+                SaveHeaderColor();
+                ApplyHeaderColor();
+            }
+        }
+
+        private void PickColumnHeaderColor()
+        {
+            if (headerMenuCol < 0 || headerMenuCol >= dgv.Columns.Count) return;
+            string cn = dgv.Columns[headerMenuCol].Name;
+
+            using (var cd = new ColorDialog { FullOpen = true })
+            {
+                cd.Color = GetHeaderColor(headerMenuCol);
+                if (cd.ShowDialog() != DialogResult.OK) return;
+
+                colHeaderColors[cn] = cd.Color;
+                SaveColHeaderColors();
+                dgv.Invalidate();
+            }
+        }
+
+        private void ResetColumnHeaderColor()
+        {
+            if (headerMenuCol < 0 || headerMenuCol >= dgv.Columns.Count) return;
+            string cn = dgv.Columns[headerMenuCol].Name;
+            if (colHeaderColors.Remove(cn)) SaveColHeaderColors();
+            dgv.Invalidate();
+        }
+
         private void InitUI()
         {
             this.Text = Path.GetFileNameWithoutExtension(Application.ExecutablePath);
@@ -299,11 +412,18 @@ namespace 视频内容制作与多平台发布进度管理表
             this.Font = new Font("微软雅黑", 9F);
             this.BackColor = Color.FromArgb(243, 246, 251);
 
+            LoadHeaderColor();
+            LoadColHeaderColors();
+
             // ===== 第一行工具栏 =====
+            const int projectListH = ProjectVisibleRows * ProjectRowHeight + 4;   // 3 行可见
+            const int projectPanelH = projectListH + 26;                          // 列表 + 小按钮
+            int topPanelH = projectPanelH + 12;
+
             FlowLayoutPanel topPanel = new FlowLayoutPanel
             {
                 Dock = DockStyle.Top,
-                Height = 74,
+                Height = topPanelH,
                 Padding = new Padding(12, 6, 12, 6),
                 BackColor = Color.White,
                 WrapContents = false
@@ -340,80 +460,84 @@ namespace 视频内容制作与多平台发布进度管理表
                 Margin = new Padding(6, 8, 2, 0)
             };
 
-            cboProject = new ComboBox
+            // 项目列表：默认始终显示 3 行
+            lstProjects = new ListBox
             {
                 Width = 190,
-                DropDownStyle = ComboBoxStyle.DropDownList,
+                Height = projectListH,
                 Font = new Font("微软雅黑", 9F),
+                BorderStyle = BorderStyle.FixedSingle,
+                DrawMode = DrawMode.OwnerDrawFixed,
+                ItemHeight = ProjectRowHeight,
+                IntegralHeight = false,
                 Margin = new Padding(0)
             };
-            cboProject.SelectedIndexChanged += (s, e) => ProjectCombo_SelectedIndexChanged();
-
-            // 项目下拉：自绘（用于画分隔线）
-            cboProject.DrawMode = DrawMode.OwnerDrawFixed;
-            cboProject.DrawItem += (s, e) =>
+            lstProjects.DrawItem += (s, e) =>
             {
                 if (e.Index < 0) return;
+                bool sel = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
 
-                string txt = cboProject.Items[e.Index].ToString();
+                using (SolidBrush b = new SolidBrush(sel ? SystemColors.Highlight : lstProjects.BackColor))
+                    e.Graphics.FillRectangle(b, e.Bounds);
 
-                if (txt == ItemSep)
-                {
-                    using (SolidBrush b = new SolidBrush(cboProject.BackColor))
-                        e.Graphics.FillRectangle(b, e.Bounds);
-                    using (Pen p = new Pen(Color.FromArgb(214, 221, 232)))
-                    {
-                        int y = e.Bounds.Top + e.Bounds.Height / 2;
-                        e.Graphics.DrawLine(p, e.Bounds.Left + 6, y, e.Bounds.Right - 6, y);
-                    }
-                    return;
-                }
-
-                e.DrawBackground();
-                Color fc = ((e.State & DrawItemState.Selected) == DrawItemState.Selected)
-                    ? SystemColors.HighlightText
-                    : cboProject.ForeColor;
-                TextRenderer.DrawText(e.Graphics, txt, cboProject.Font, e.Bounds, fc,
+                string txt = lstProjects.Items[e.Index].ToString();
+                Color fc = sel ? SystemColors.HighlightText : lstProjects.ForeColor;
+                TextRenderer.DrawText(e.Graphics, txt, lstProjects.Font, e.Bounds, fc,
                     TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
-                e.DrawFocusRectangle();
             };
+            lstProjects.SelectedIndexChanged += (s, e) => ProjectCombo_SelectedIndexChanged();
 
-            // 项目区：上面是下拉框，下面是 4 个小按钮（⇤ ↑ ↓ ⇥）
+            // 项目区：上面列表框（3 行），下面一排小按钮（⇤ ↑ ↓ ⇥  ＋ ✎ ✖）
             Panel pnlProject = new Panel
             {
                 Width = 190,
-                Height = 62,
+                Height = projectPanelH,
                 Margin = new Padding(0, 0, 8, 0),
                 BackColor = Color.Transparent
             };
 
-            cboProject.Dock = DockStyle.None;
-            cboProject.Location = new Point(0, 0);
-            cboProject.Width = 190;
-            pnlProject.Controls.Add(cboProject);
+            lstProjects.Location = new Point(0, 0);
+            pnlProject.Controls.Add(lstProjects);
 
             Button btnProjFirst = MakeProjBtn("⇤");
             Button btnProjUp = MakeProjBtn("↑");
             Button btnProjDown = MakeProjBtn("↓");
             Button btnProjLast = MakeProjBtn("⇥");
+            Button btnProjNew = MakeProjBtn("＋");
+            Button btnProjRename = MakeProjBtn("✎");
+            Button btnProjDelete = MakeProjBtn("✖");
 
-            btnProjFirst.Location = new Point(0, 30);
-            btnProjUp.Location = new Point(26, 30);
-            btnProjDown.Location = new Point(52, 30);
-            btnProjLast.Location = new Point(78, 30);
+            btnProjFirst.Location = new Point(0, projectListH + 4);
+            btnProjUp.Location = new Point(26, projectListH + 4);
+            btnProjDown.Location = new Point(52, projectListH + 4);
+            btnProjLast.Location = new Point(78, projectListH + 4);
+
+            // 项目操作 3 个按钮，和前面 4 个箭头隔开 10px
+            btnProjNew.Location = new Point(112, projectListH + 4);
+            btnProjRename.Location = new Point(138, projectListH + 4);
+            btnProjDelete.Location = new Point(164, projectListH + 4);
 
             btnProjFirst.Click += (s, e) => MoveProjectTo(true);
             btnProjUp.Click += (s, e) => MoveProject(-1);
             btnProjDown.Click += (s, e) => MoveProject(1);
             btnProjLast.Click += (s, e) => MoveProjectTo(false);
+            btnProjNew.Click += (s, e) => CreateNewProject();
+            btnProjRename.Click += (s, e) => RenameProject();
+            btnProjDelete.Click += (s, e) => DeleteProject();
 
             tipProjects = new ToolTip();
             tipProjects.SetToolTip(btnProjFirst, "移到最前");
             tipProjects.SetToolTip(btnProjUp, "上移当前项目");
             tipProjects.SetToolTip(btnProjDown, "下移当前项目");
             tipProjects.SetToolTip(btnProjLast, "移到最后");
+            tipProjects.SetToolTip(btnProjNew, "新建项目…");
+            tipProjects.SetToolTip(btnProjRename, "重命名当前项目…");
+            tipProjects.SetToolTip(btnProjDelete, "删除当前项目…");
 
-            pnlProject.Controls.AddRange(new Control[] { btnProjFirst, btnProjUp, btnProjDown, btnProjLast });
+            pnlProject.Controls.AddRange(new Control[] {
+                btnProjFirst, btnProjUp, btnProjDown, btnProjLast,
+                btnProjNew, btnProjRename, btnProjDelete
+            });
 
             btnAddRow.Click += (s, e) => AddNewRowsWithPrompt();
             btnAddCol.Click += (s, e) => AddNewColumnsWithPrompt();
@@ -606,7 +730,7 @@ namespace 视频内容制作与多平台发布进度管理表
             Panel toolArea = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 118,
+                Height = topPanelH + 44,
                 BackColor = Color.White
             };
             toolArea.Controls.Add(fmtArea);
@@ -638,12 +762,12 @@ namespace 视频内容制作与多平台发布进度管理表
                 ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableWithoutHeaderText
             };
 
-            dgv.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(100, 133, 190);
-            dgv.ColumnHeadersDefaultCellStyle.ForeColor = Color.White;
+            dgv.ColumnHeadersDefaultCellStyle.BackColor = headerBackColor;
+            dgv.ColumnHeadersDefaultCellStyle.ForeColor = HeaderForeColorFor(headerBackColor);
             dgv.ColumnHeadersDefaultCellStyle.Font = new Font("微软雅黑", 9.5F, FontStyle.Bold);
             dgv.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
-            dgv.ColumnHeadersDefaultCellStyle.SelectionBackColor = Color.FromArgb(100, 133, 190);
-            dgv.ColumnHeadersDefaultCellStyle.SelectionForeColor = Color.White;
+            dgv.ColumnHeadersDefaultCellStyle.SelectionBackColor = headerBackColor;
+            dgv.ColumnHeadersDefaultCellStyle.SelectionForeColor = HeaderForeColorFor(headerBackColor);
             dgv.ColumnHeadersDefaultCellStyle.Padding = new Padding(6, 0, 6, 0);
 
             dgv.DefaultCellStyle.BackColor = Color.White;
@@ -732,14 +856,17 @@ namespace 视频内容制作与多平台发布进度管理表
             // ===== 底部标签右键菜单 =====
             ContextMenuStrip tabMenu = new ContextMenuStrip();
             ToolStripMenuItem miAdd = new ToolStripMenuItem("添加");
+            ToolStripMenuItem miDuplicate = new ToolStripMenuItem("复制副本");
             ToolStripMenuItem miDel = new ToolStripMenuItem("删除");
             ToolStripMenuItem miRename = new ToolStripMenuItem("重命名");
 
             miAdd.Click += (s, e) => AddNewSheet();
+            miDuplicate.Click += (s, e) => DuplicateCurrentSheet();
             miDel.Click += (s, e) => DeleteCurrentSheet();
             miRename.Click += (s, e) => RenameCurrentSheet();
 
             tabMenu.Items.Add(miAdd);
+            tabMenu.Items.Add(miDuplicate);
             tabMenu.Items.Add(miDel);
             tabMenu.Items.Add(miRename);
 
@@ -761,6 +888,8 @@ namespace 视频内容制作与多平台发布进度管理表
                     bottomTabs.SelectedTab = page;
 
                 miAdd.Visible = true;
+                miDuplicate.Visible = !isAddTab;
+                miDuplicate.Enabled = !isAddTab;
                 miDel.Visible = !isAddTab;
                 miRename.Visible = !isAddTab;
                 miDel.Enabled = !isAddTab && bottomTabs.TabPages.Count > 2;
@@ -781,8 +910,6 @@ namespace 视频内容制作与多平台发布进度管理表
             miRedo.ShortcutKeyDisplayString = "Ctrl+Y";
             ToolStripSeparator sepUndo = new ToolStripSeparator();
 
-            ToolStripMenuItem miCheck = new ToolStripMenuItem("打钩（本列）");
-            ToolStripMenuItem miUncheck = new ToolStripMenuItem("取消打钩（本列）");
             ToolStripMenuItem miCheckAll = new ToolStripMenuItem("全部打钩（所有勾选列）");
             ToolStripMenuItem miUncheckAll = new ToolStripMenuItem("全部取消（所有勾选列）");
             ToolStripSeparator sepCell = new ToolStripSeparator();
@@ -801,8 +928,6 @@ namespace 视频内容制作与多平台发布进度管理表
 
             miUndo.Click += (s, e) => Undo();
             miRedo.Click += (s, e) => Redo();
-            miCheck.Click += (s, e) => SetCheckForSelection(true, false);
-            miUncheck.Click += (s, e) => SetCheckForSelection(false, false);
             miCheckAll.Click += (s, e) => SetCheckForSelection(true, true);
             miUncheckAll.Click += (s, e) => SetCheckForSelection(false, true);
             miCopyCells.Click += (s, e) => CopySelectedCells();
@@ -819,8 +944,6 @@ namespace 视频内容制作与多平台发布进度管理表
             cellMenu.Items.Add(miUndo);
             cellMenu.Items.Add(miRedo);
             cellMenu.Items.Add(sepUndo);
-            cellMenu.Items.Add(miCheck);
-            cellMenu.Items.Add(miUncheck);
             cellMenu.Items.Add(miCheckAll);
             cellMenu.Items.Add(miUncheckAll);
             cellMenu.Items.Add(sepCell);
@@ -858,13 +981,9 @@ namespace 视频内容制作与多平台发布进度管理表
                     }
                 }
 
-                checkMenuCol = e.ColumnIndex;
-
                 miUndo.Enabled = undoStack.Count > 0;
                 miRedo.Enabled = redoStack.Count > 0;
 
-                miCheck.Visible = isCheckCol;
-                miUncheck.Visible = isCheckCol;
                 miCheckAll.Visible = isCheckCol;
                 miUncheckAll.Visible = isCheckCol;
                 sepCell.Visible = isCheckCol;
@@ -885,6 +1004,8 @@ namespace 视频内容制作与多平台发布进度管理表
             ContextMenuStrip headerMenu = new ContextMenuStrip();
             ToolStripMenuItem miCopyColH = new ToolStripMenuItem("复制整列");
             ToolStripMenuItem miPasteColH = new ToolStripMenuItem("粘贴整列");
+            ToolStripMenuItem miPasteColBefore = new ToolStripMenuItem("粘贴在前");
+            ToolStripMenuItem miPasteColAfter = new ToolStripMenuItem("粘贴在后");
             ToolStripMenuItem miAsc = new ToolStripMenuItem("递增(&A)");
             ToolStripMenuItem miDesc = new ToolStripMenuItem("递减(&D)");
             ToolStripMenuItem miRenameColH = new ToolStripMenuItem("重命名此列");
@@ -893,9 +1014,14 @@ namespace 视频内容制作与多平台发布进度管理表
             ToolStripMenuItem miInsAfter = new ToolStripMenuItem("在此列后插入列");
             ToolStripMenuItem miDelCol = new ToolStripMenuItem("删除此列");
             ToolStripMenuItem miDelRowsH = new ToolStripMenuItem("删除选中行");
+            ToolStripMenuItem miHeaderColorAll = new ToolStripMenuItem("更换整条表头背景色…");
+            ToolStripMenuItem miHeaderColorCol = new ToolStripMenuItem("更换此列表头颜色…");
+            ToolStripMenuItem miHeaderColorReset = new ToolStripMenuItem("恢复此列表头默认颜色");
 
             miCopyColH.Click += (s, e) => CopyColumn(headerMenuCol);
             miPasteColH.Click += (s, e) => PasteColumn(headerMenuCol);
+            miPasteColBefore.Click += (s, e) => PasteColumnAsNew(headerMenuCol, true);
+            miPasteColAfter.Click += (s, e) => PasteColumnAsNew(headerMenuCol, false);
             miAsc.Click += (s, e) => SortByColumn(headerMenuCol, true);
             miDesc.Click += (s, e) => SortByColumn(headerMenuCol, false);
             miRenameColH.Click += (s, e) => RenameColumnAt(headerMenuCol);
@@ -904,9 +1030,14 @@ namespace 视频内容制作与多平台发布进度管理表
             miInsAfter.Click += (s, e) => InsertColumnAt(headerMenuCol, false);
             miDelCol.Click += (s, e) => DeleteColumn(headerMenuCol);
             miDelRowsH.Click += (s, e) => DeleteSelectedRows();
+            miHeaderColorAll.Click += (s, e) => PickHeaderBackColor();
+            miHeaderColorCol.Click += (s, e) => PickColumnHeaderColor();
+            miHeaderColorReset.Click += (s, e) => ResetColumnHeaderColor();
 
             headerMenu.Items.Add(miCopyColH);
             headerMenu.Items.Add(miPasteColH);
+            headerMenu.Items.Add(miPasteColBefore);
+            headerMenu.Items.Add(miPasteColAfter);
             headerMenu.Items.Add(new ToolStripSeparator());
             headerMenu.Items.Add(miAsc);
             headerMenu.Items.Add(miDesc);
@@ -918,6 +1049,10 @@ namespace 视频内容制作与多平台发布进度管理表
             headerMenu.Items.Add(new ToolStripSeparator());
             headerMenu.Items.Add(miDelCol);
             headerMenu.Items.Add(miDelRowsH);
+            headerMenu.Items.Add(new ToolStripSeparator());
+            headerMenu.Items.Add(miHeaderColorAll);
+            headerMenu.Items.Add(miHeaderColorCol);
+            headerMenu.Items.Add(miHeaderColorReset);
 
             dgv.CellMouseDown += (s, e) =>
             {
@@ -926,9 +1061,11 @@ namespace 视频内容制作与多平台发布进度管理表
                 headerMenuCol = e.ColumnIndex;
                 bool isCheckCol = dgv.Columns[e.ColumnIndex] is DataGridViewCheckBoxColumn;
 
-                // 复制整列 / 粘贴整列只在可输入的文字列显示
-                miCopyColH.Visible = !isCheckCol;
-                miPasteColH.Visible = !isCheckCol;
+                // 勾选列也支持复制整列 / 粘贴整列
+                miCopyColH.Visible = true;
+                miPasteColH.Visible = true;
+                miPasteColBefore.Visible = true;
+                miPasteColAfter.Visible = true;
 
                 miAsc.Enabled = !isCheckCol;
                 miDesc.Enabled = !isCheckCol;
@@ -937,11 +1074,9 @@ namespace 视频内容制作与多平台发布进度管理表
                 headerMenu.Show(dgv, dgv.PointToClient(Cursor.Position));
             };
 
-            // ===== 左键：点合并区选中整块；多选时点勾选框整批打钩 =====
+            // ===== 左键：点合并区选中整块 =====
             dgv.MouseDown += (s, e) =>
             {
-                pendingCheckRows = null;
-
                 if (e.Button != MouseButtons.Left) return;
 
                 DataGridView.HitTestInfo hit = dgv.HitTest(e.X, e.Y);
@@ -952,55 +1087,15 @@ namespace 视频内容制作与多平台发布进度管理表
                 {
                     BeginInvoke((Action)(() => SelectMergeRegion(mc)));
                 }
-
-                if (!(dgv.Columns[hit.ColumnIndex] is DataGridViewCheckBoxColumn)) return;
-
-                SortedSet<int> rowSet = new SortedSet<int>();
-                foreach (DataGridViewCell c in dgv.SelectedCells)
-                    if (c.RowIndex >= 0) rowSet.Add(c.RowIndex);
-                rowSet.Add(hit.RowIndex);
-
-                if (rowSet.Count > 1)
-                    pendingCheckRows = rowSet.ToList();
             };
 
+            // ===== 勾选框点击：只改这一个格子，拍快照供撤销 =====
             dgv.CellContentClick += (s, e) =>
             {
                 if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
                 if (!(dgv.Columns[e.ColumnIndex] is DataGridViewCheckBoxColumn)) return;
 
                 PushUndo();
-
-                List<int> rows = pendingCheckRows;
-                pendingCheckRows = null;
-
-                int clickedRow = e.RowIndex;
-                int clickedCol = e.ColumnIndex;
-
-                BeginInvoke((Action)(() =>
-                {
-                    dgv.CommitEdit(DataGridViewDataErrorContexts.Commit);
-                    dgv.EndEdit();
-                    if (clickedRow >= dgv.Rows.Count) return;
-
-                    bool val = Convert.ToBoolean(dgv.Rows[clickedRow].Cells[clickedCol].Value ?? false);
-
-                    if (rows != null && rows.Count > 1)
-                    {
-                        foreach (int r in rows)
-                        {
-                            if (r < 0 || r >= dgv.Rows.Count) continue;
-                            foreach (DataGridViewColumn c in dgv.Columns)
-                            {
-                                if (c is DataGridViewCheckBoxColumn)
-                                    dgv.Rows[r].Cells[c.Index].Value = val;
-                            }
-                        }
-                    }
-
-                    MarkDirty();
-                    dgv.Invalidate();
-                }));
             };
 
             // ===== 布局 =====
@@ -1773,30 +1868,81 @@ namespace 视频内容制作与多平台发布进度管理表
             try { Clipboard.SetText(sb.ToString()); } catch { }
         }
 
-        // 复制整列（不含表头）
+        // 复制整列：第一行是列名，后面是数据；同时记录表头色 / 列宽 / 行高 / 单元格格式
         private void CopyColumn(int colIndex)
         {
             if (colIndex < 0 || colIndex >= dgv.Columns.Count) return;
             DataGridViewColumn col = dgv.Columns[colIndex];
-            if (col is DataGridViewCheckBoxColumn) return;
 
-            StringBuilder sb = new StringBuilder();
+            colClip = new ColClipSnap
+            {
+                Header = col.HeaderText,
+                HeaderColor = GetHeaderColor(colIndex),
+                Width = col.Width
+            };
+
+            int rowNo = 0;
             foreach (DataGridViewRow row in dgv.Rows)
             {
                 if (row.IsNewRow) continue;
-                sb.Append(Convert.ToString(row.Cells[col.Index].Value) ?? "");
+                colClip.RowHeights.Add(row.Height);
+
+                CellFmt f;
+                if (cellFmts.TryGetValue(FmtKey(row.Index, col.Name), out f) && f != null)
+                    colClip.Fmts[rowNo] = CloneFmt(f);
+
+                rowNo++;
+            }
+
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine(col.HeaderText);        // 第一行：列名
+
+            foreach (DataGridViewRow row in dgv.Rows)
+            {
+                if (row.IsNewRow) continue;
+
+                if (col is DataGridViewCheckBoxColumn)
+                    sb.Append(Convert.ToBoolean(row.Cells[col.Index].Value ?? false) ? "TRUE" : "FALSE");
+                else
+                    sb.Append(Convert.ToString(row.Cells[col.Index].Value) ?? "");
+
                 sb.AppendLine();
             }
 
             try { Clipboard.SetText(sb.ToString()); } catch { }
         }
 
+        // 把 colClip 里的列宽 / 行高 / 单元格格式应用到目标列的 [startRow, startRow+count)
+        private void ApplyColClipToColumn(DataGridViewColumn targetCol, int startRow, int count)
+        {
+            if (colClip == null || targetCol == null) return;
+
+            if (colClip.Width > 0)
+                targetCol.Width = Math.Max(targetCol.MinimumWidth, colClip.Width);
+
+            for (int i = 0; i < count; i++)
+            {
+                int r = startRow + i;
+                if (r < 0 || r >= dgv.Rows.Count) break;
+
+                if (i < colClip.RowHeights.Count && colClip.RowHeights[i] > 0)
+                    dgv.Rows[r].Height = colClip.RowHeights[i];
+
+                string tk = FmtKey(r, targetCol.Name);
+                CellFmt f;
+                if (colClip.Fmts.TryGetValue(i, out f) && f != null)
+                    cellFmts[tk] = CloneFmt(f);
+                else
+                    cellFmts.Remove(tk);
+            }
+        }
+
         // 粘贴整列（从选区最上面那行开始向下铺；行不够自动补行）
+        // 首行若是刚复制的列名则去掉并还原列名；勾选列识别 TRUE/1/√/✓/☑/是
         private void PasteColumn(int colIndex)
         {
             if (colIndex < 0 || colIndex >= dgv.Columns.Count) return;
             DataGridViewColumn col = dgv.Columns[colIndex];
-            if (col is DataGridViewCheckBoxColumn) return;
 
             string text = "";
             try { text = Clipboard.GetText(); } catch { }
@@ -1809,6 +1955,20 @@ namespace 视频内容制作与多平台发布进度管理表
             string[] lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
             if (lines.Length > 0 && lines[lines.Length - 1] == "")
                 lines = lines.Take(lines.Length - 1).ToArray();
+
+            // 首行是复制的列名 → 去掉，并还原列名
+            if (colClip != null && !string.IsNullOrEmpty(colClip.Header)
+                && lines.Length > 0 && lines[0] == colClip.Header)
+            {
+                lines = lines.Skip(1).ToArray();
+                col.HeaderText = colClip.Header;
+
+                if (colClip.HeaderColor.HasValue)
+                {
+                    colHeaderColors[col.Name] = colClip.HeaderColor.Value;
+                    SaveColHeaderColors();
+                }
+            }
 
             int startRow = 0;
             var sel = dgv.SelectedCells.Cast<DataGridViewCell>().Where(c => c.RowIndex >= 0).ToList();
@@ -1825,11 +1985,112 @@ namespace 视频内容制作与多平台发布进度管理表
 
             mergeCells.RemoveAll(m => m.ColNames.Contains(cn) && !(m.RowEnd < startRow || m.RowStart > endRow));
 
+            bool isCheck = col is DataGridViewCheckBoxColumn;
+
             for (int i = 0; i < lines.Length; i++)
             {
                 int r = startRow + i;
-                dgv.Rows[r].Cells[col.Index].Value = lines[i];
+
+                if (isCheck)
+                {
+                    string v = lines[i].Trim();
+                    bool b = v == "1"
+                             || v.Equals("true", StringComparison.OrdinalIgnoreCase)
+                             || v == "√" || v == "✓" || v == "☑" || v == "是";
+                    dgv.Rows[r].Cells[col.Index].Value = b;
+                }
+                else
+                {
+                    dgv.Rows[r].Cells[col.Index].Value = lines[i];
+                }
             }
+
+            ApplyColClipToColumn(col, startRow, lines.Length);
+
+            MarkDirty();
+            dgv.Invalidate();
+        }
+
+        // 把剪贴板里的整列数据粘成新列，插在当前列前 / 后
+        private void PasteColumnAsNew(int colIndex, bool before)
+        {
+            if (colIndex < 0 || colIndex >= dgv.Columns.Count) return;
+
+            string text = "";
+            try { text = Clipboard.GetText(); } catch { }
+            if (string.IsNullOrEmpty(text))
+            {
+                MessageBox.Show("剪贴板里没有文本内容。");
+                return;
+            }
+
+            string[] lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            if (lines.Length > 0 && lines[lines.Length - 1] == "")
+                lines = lines.Take(lines.Length - 1).ToArray();
+
+            // 首行是复制的列名 → 去掉
+            if (colClip != null && !string.IsNullOrEmpty(colClip.Header)
+                && lines.Length > 0 && lines[0] == colClip.Header)
+                lines = lines.Skip(1).ToArray();
+
+            if (lines.Length == 0)
+            {
+                MessageBox.Show("剪贴板里没有文本内容。");
+                return;
+            }
+
+            // 只有「至少有一个非空值，且所有非空值都是勾选值」才当作勾选列
+            var nonEmpty = lines.Select(l => l.Trim()).Where(v => v != "").ToList();
+            bool allCheck = nonEmpty.Count > 0 && nonEmpty.All(v =>
+                v == "0" || v == "1"
+                || v.Equals("TRUE", StringComparison.OrdinalIgnoreCase)
+                || v.Equals("FALSE", StringComparison.OrdinalIgnoreCase)
+                || v == "√" || v == "✓" || v == "☑" || v == "是");
+
+            // 直接沿用复制的列名，不再自动加 序号2 / 序号3
+            string header = (colClip != null && !string.IsNullOrEmpty(colClip.Header))
+                            ? colClip.Header
+                            : "粘贴列";
+
+            PushUndo();
+            dgv.EndEdit();
+
+            string internalName = "Col_" + DateTime.Now.Ticks;
+            AddColDef(internalName, header, allCheck, allCheck ? 70 : 110);
+
+            // 表头颜色：沿用源列颜色；没有则用整条默认色
+            colHeaderColors[internalName] =
+                (colClip != null && colClip.HeaderColor.HasValue)
+                    ? colClip.HeaderColor.Value
+                    : headerBackColor;
+            SaveColHeaderColors();
+
+            DataGridViewColumn newCol = dgv.Columns[internalName];
+            int target = dgv.Columns[colIndex].DisplayIndex + (before ? 0 : 1);
+            newCol.DisplayIndex = Math.Max(0, Math.Min(dgv.Columns.Count - 1, target));
+
+            while (dgv.Rows.Count < lines.Length)
+                AddNewRow();
+
+            for (int i = 0; i < dgv.Rows.Count; i++)
+            {
+                string raw = i < lines.Length ? lines[i] : "";
+
+                if (allCheck)
+                {
+                    string v = raw.Trim();
+                    bool b = v == "1"
+                             || v.Equals("true", StringComparison.OrdinalIgnoreCase)
+                             || v == "√" || v == "✓" || v == "☑" || v == "是";
+                    dgv.Rows[i].Cells[internalName].Value = b;
+                }
+                else
+                {
+                    dgv.Rows[i].Cells[internalName].Value = raw;
+                }
+            }
+
+            ApplyColClipToColumn(newCol, 0, lines.Length);
 
             MarkDirty();
             dgv.Invalidate();
@@ -1973,12 +2234,7 @@ namespace 视频内容制作与多平台发布进度管理表
             return true;
         }
 
-        // ===== 项目相关 =====
-        private bool IsSpecialProjectItem(string s)
-            => s == ItemNewProject || s == ItemRenameProject || s == ItemDeleteProject
-               || s == ItemMoveUp || s == ItemMoveDown || s == ItemMoveFirst || s == ItemMoveLast
-               || s == ItemSep;
-
+        // ===== 项目相关（列表默认 3 行；按钮：⇤ ↑ ↓ ⇥  ＋ ✎ ✖） =====
         private void LoadProjects()
         {
             if (!Directory.Exists(projectsRoot)) Directory.CreateDirectory(projectsRoot);
@@ -2016,32 +2272,23 @@ namespace 视频内容制作与多平台发布进度管理表
             }
 
             suppressProjectChange = true;
-            cboProject.Items.Clear();
-            foreach (var d in dirs) cboProject.Items.Add(d);
-            cboProject.Items.Add(ItemNewProject);
-            cboProject.Items.Add(ItemSep);
-            cboProject.Items.Add(ItemRenameProject);
-            cboProject.Items.Add(ItemDeleteProject);
-            cboProject.SelectedItem = dirs.Contains(currentProject) ? currentProject : dirs[0];
+            lstProjects.Items.Clear();
+            foreach (var d in dirs) lstProjects.Items.Add(d);
+            lstProjects.SelectedItem = dirs.Contains(currentProject) ? currentProject : dirs[0];
             suppressProjectChange = false;
 
             SaveProjectOrder(dirs);
 
-            SwitchProject(cboProject.SelectedItem.ToString());
+            SwitchProject(lstProjects.SelectedItem.ToString());
         }
 
         private void ProjectCombo_SelectedIndexChanged()
         {
             if (suppressProjectChange) return;
 
-            string sel = cboProject.SelectedItem?.ToString();
+            string sel = lstProjects.SelectedItem?.ToString();
             if (string.IsNullOrEmpty(sel)) return;
-
-            if (sel == ItemSep)
-            {
-                RestoreProjectSelection();
-                return;
-            }
+            if (sel == currentProject) return;
 
             if (!TrySaveBeforeLeave("切换项目"))
             {
@@ -2049,45 +2296,30 @@ namespace 视频内容制作与多平台发布进度管理表
                 return;
             }
 
-            if (sel == ItemNewProject) { CreateNewProject(); return; }
-            if (sel == ItemRenameProject) { RenameProject(); return; }
-            if (sel == ItemDeleteProject) { DeleteProject(); return; }
-
             SwitchProject(sel);
         }
 
         private void RestoreProjectSelection()
         {
             suppressProjectChange = true;
-            cboProject.SelectedItem = currentProject;
+            lstProjects.SelectedItem = currentProject;
             suppressProjectChange = false;
         }
 
         private List<string> GetRealProjectItems()
         {
-            var real = new List<string>();
-            foreach (var it in cboProject.Items)
-            {
-                string s = it.ToString();
-                if (!IsSpecialProjectItem(s)) real.Add(s);
-            }
-            return real;
+            return lstProjects.Items.Cast<object>().Select(o => o.ToString()).ToList();
         }
 
         private void RebuildProjectCombo(List<string> real)
         {
             suppressProjectChange = true;
-            cboProject.Items.Clear();
-            foreach (var r in real) cboProject.Items.Add(r);
-            cboProject.Items.Add(ItemNewProject);
-            cboProject.Items.Add(ItemSep);
-            cboProject.Items.Add(ItemRenameProject);
-            cboProject.Items.Add(ItemDeleteProject);
-            cboProject.SelectedItem = currentProject;
+            lstProjects.Items.Clear();
+            foreach (var r in real) lstProjects.Items.Add(r);
+            lstProjects.SelectedItem = currentProject;
             suppressProjectChange = false;
         }
 
-        // 上移 / 下移一格
         private void MoveProject(int delta)
         {
             var real = GetRealProjectItems();
@@ -2103,7 +2335,6 @@ namespace 视频内容制作与多平台发布进度管理表
             SaveProjectOrder(real);
         }
 
-        // 移到最前 / 移到最后
         private void MoveProjectTo(bool first)
         {
             var real = GetRealProjectItems();
@@ -2158,12 +2389,11 @@ namespace 视频内容制作与多平台发布进度管理表
             Directory.CreateDirectory(Path.Combine(projectsRoot, name));
 
             suppressProjectChange = true;
-            int insertAt = cboProject.Items.IndexOf(ItemNewProject);
-            if (insertAt < 0) insertAt = cboProject.Items.Count;
-            cboProject.Items.Insert(insertAt, name);
-            cboProject.SelectedItem = name;
+            lstProjects.Items.Add(name);
+            lstProjects.SelectedItem = name;
             suppressProjectChange = false;
 
+            SaveProjectOrder(GetRealProjectItems());
             SwitchProject(name);
         }
 
@@ -2200,9 +2430,9 @@ namespace 视频内容制作与多平台发布进度管理表
                 Directory.Move(oldDir, newDir);
 
                 suppressProjectChange = true;
-                int idx = cboProject.Items.IndexOf(oldName);
-                if (idx >= 0) cboProject.Items[idx] = newName;
-                cboProject.SelectedItem = newName;
+                int idx = lstProjects.Items.IndexOf(oldName);
+                if (idx >= 0) lstProjects.Items[idx] = newName;
+                lstProjects.SelectedItem = newName;
                 suppressProjectChange = false;
 
                 currentProject = newName;
@@ -2238,38 +2468,30 @@ namespace 视频内容制作与多平台发布进度管理表
                 if (Directory.Exists(dir)) Directory.Delete(dir, true);
 
                 suppressProjectChange = true;
-                int idx = cboProject.Items.IndexOf(name);
-                if (idx >= 0) cboProject.Items.RemoveAt(idx);
+                int idx = lstProjects.Items.IndexOf(name);
+                if (idx >= 0) lstProjects.Items.RemoveAt(idx);
                 suppressProjectChange = false;
 
                 var order = LoadProjectOrder();
                 order.Remove(name);
                 SaveProjectOrder(order);
 
-                string next = null;
-                foreach (var it in cboProject.Items)
-                {
-                    string s = it.ToString();
-                    if (!IsSpecialProjectItem(s)) { next = s; break; }
-                }
-
-                if (next == null)
+                if (lstProjects.Items.Count == 0)
                 {
                     Directory.CreateDirectory(Path.Combine(projectsRoot, "默认项目"));
                     suppressProjectChange = true;
-                    cboProject.Items.Insert(0, "默认项目");
-                    cboProject.SelectedItem = "默认项目";
+                    lstProjects.Items.Add("默认项目");
+                    lstProjects.SelectedItem = "默认项目";
                     suppressProjectChange = false;
-                    next = "默认项目";
+                    SwitchProject("默认项目");
                 }
                 else
                 {
                     suppressProjectChange = true;
-                    cboProject.SelectedItem = next;
+                    lstProjects.SelectedIndex = 0;
                     suppressProjectChange = false;
+                    SwitchProject(lstProjects.SelectedItem.ToString());
                 }
-
-                SwitchProject(next);
             }
             catch (Exception ex)
             {
@@ -2370,9 +2592,9 @@ namespace 视频内容制作与多平台发布进度管理表
                 bool isDragged = isColDragging && e.ColumnIndex == colDragIndex;
 
                 Color bg = isDragged ? Color.FromArgb(215, 235, 255)
-                                     : dgv.ColumnHeadersDefaultCellStyle.BackColor;
+                                     : GetHeaderColor(e.ColumnIndex);
                 Color fg = isDragged ? Color.Black
-                                     : dgv.ColumnHeadersDefaultCellStyle.ForeColor;
+                                     : HeaderForeColorFor(bg);
 
                 using (SolidBrush b = new SolidBrush(bg))
                     e.Graphics.FillRectangle(b, e.CellBounds);
@@ -3108,11 +3330,10 @@ namespace 视频内容制作与多平台发布进度管理表
             }
         }
 
-        // ===== 默认列 =====
+        // ===== 默认列（已去掉「分类」） =====
         private void SetupDefaultColumns()
         {
             dgv.Columns.Clear();
-            AddColDef("Category", "分类", false, 160);
             AddColDef("Index", "序号", false, 60);
             AddColDef("VideoName", "视频名称", false, 350);
             AddColDef("IsProduced", "制作完成", true, 75);
@@ -3149,6 +3370,9 @@ namespace 视频内容制作与多平台发布进度管理表
 
             string internalName = "Col_" + DateTime.Now.Ticks;
             AddColDef(internalName, colName, isCheck, isCheck ? 70 : 110);
+            colHeaderColors[internalName] = headerBackColor;
+            SaveColHeaderColors();
+
             foreach (DataGridViewRow row in dgv.Rows)
                 row.Cells[internalName].Value = isCheck ? (object)false : "";
             MarkDirty();
@@ -3196,6 +3420,8 @@ namespace 视频内容制作与多平台发布进度管理表
 
             string internalName = "PublishDate_" + DateTime.Now.Ticks;
             AddColDef(internalName, "发布日期", false, 100);
+            colHeaderColors[internalName] = headerBackColor;
+            SaveColHeaderColors();
 
             DataGridViewColumn newCol = dgv.Columns[internalName];
             newCol.DisplayIndex = dgv.Columns.Count - 1;
@@ -3334,10 +3560,14 @@ namespace 视频内容制作与多平台发布进度管理表
                 string internalName = "Col_" + DateTime.Now.Ticks + "_" + i;
                 AddColDef(internalName, header, isCheck, isCheck ? 70 : 110);
 
+                // 新增列表头颜色 = 当前整条默认色
+                colHeaderColors[internalName] = headerBackColor;
+
                 foreach (DataGridViewRow row in dgv.Rows)
                     row.Cells[internalName].Value = isCheck ? (object)false : "";
             }
 
+            SaveColHeaderColors();
             MarkDirty();
             dgv.Invalidate();
         }
@@ -3361,35 +3591,34 @@ namespace 视频内容制作与多平台发布进度管理表
             MarkDirty();
         }
 
+        // 只对当前选中的单元格打钩/取消（选区里没有勾选列则不动）
         private void SetCheckForSelection(bool value, bool allColumns = false)
         {
-            var rows = GetSelectedRows();
-            if (rows.Count == 0) return;
+            var cells = dgv.SelectedCells.Cast<DataGridViewCell>()
+                            .Where(c => c.RowIndex >= 0 && c.ColumnIndex >= 0).ToList();
+            if (cells.Count == 0 && dgv.CurrentCell != null && dgv.CurrentCell.RowIndex >= 0)
+                cells.Add(dgv.CurrentCell);
+            if (cells.Count == 0) return;
 
             if (!allColumns)
             {
-                if (checkMenuCol < 0 || checkMenuCol >= dgv.Columns.Count) return;
-                if (!(dgv.Columns[checkMenuCol] is DataGridViewCheckBoxColumn)) return;
+                if (headerMenuCol < 0 || headerMenuCol >= dgv.Columns.Count) return;
+                if (!(dgv.Columns[headerMenuCol] is DataGridViewCheckBoxColumn)) return;
             }
 
             PushUndo();
-
             dgv.EndEdit();
-            foreach (int r in rows)
-            {
-                if (r < 0 || r >= dgv.Rows.Count) continue;
 
-                if (allColumns)
-                {
-                    foreach (DataGridViewColumn c in dgv.Columns)
-                        if (c is DataGridViewCheckBoxColumn)
-                            dgv.Rows[r].Cells[c.Index].Value = value;
-                }
-                else
-                {
-                    dgv.Rows[r].Cells[checkMenuCol].Value = value;
-                }
+            foreach (var c in cells)
+            {
+                // 只处理勾选列
+                if (!(dgv.Columns[c.ColumnIndex] is DataGridViewCheckBoxColumn)) continue;
+                // 本列模式：只处理指定那一列
+                if (!allColumns && c.ColumnIndex != headerMenuCol) continue;
+
+                dgv.Rows[c.RowIndex].Cells[c.ColumnIndex].Value = value;
             }
+
             MarkDirty();
             dgv.Invalidate();
         }
@@ -3411,6 +3640,8 @@ namespace 视频内容制作与多平台发布进度管理表
 
             string internalName = "Col_" + DateTime.Now.Ticks;
             AddColDef(internalName, colName, isCheck, isCheck ? 70 : 110);
+            colHeaderColors[internalName] = headerBackColor;
+            SaveColHeaderColors();
 
             DataGridViewColumn newCol = dgv.Columns[internalName];
             int maxIdx = dgv.Columns.Count - 1;
@@ -3440,6 +3671,8 @@ namespace 视频内容制作与多平台发布进度管理表
             mergeCells.RemoveAll(m => m.ColNames.Contains(colName));
             foreach (var k in cellFmts.Keys.Where(k => k.EndsWith("|" + colName)).ToList())
                 cellFmts.Remove(k);
+
+            if (colHeaderColors.Remove(colName)) SaveColHeaderColors();
 
             MarkDirty();
             dgv.Invalidate();
@@ -3558,6 +3791,44 @@ namespace 视频内容制作与多平台发布进度管理表
             undoStack.Clear();
             redoStack.Clear();
             SaveSheetOrder();
+        }
+
+        // 复制当前工作表副本（新标签名：原表名 副本 / 副本2 / 副本3 …）
+        private void DuplicateCurrentSheet()
+        {
+            if (bottomTabs.SelectedTab == null || bottomTabs.SelectedTab.Tag?.ToString() == "__ADD__") return;
+
+            string srcName = bottomTabs.SelectedTab.Text;
+            string newName = srcName + " 副本";
+            int no = 2;
+            while (bottomTabs.TabPages.Cast<TabPage>().Any(tp => tp.Text == newName))
+                newName = srcName + " 副本" + (no++);
+
+            try
+            {
+                // 先把当前表写盘，保证副本数据是最新的
+                WriteSheetXlsx(GetSheetFile(srcName));
+
+                string srcFile = GetSheetFile(srcName);
+                string dstFile = GetSheetFile(newName);
+                if (File.Exists(srcFile))
+                    File.Copy(srcFile, dstFile, true);
+                else
+                    WriteSheetXlsx(dstFile);
+
+                int insertAt = bottomTabs.TabPages.IndexOf(bottomTabs.SelectedTab) + 1;
+                TabPage newTab = new TabPage(newName) { Tag = "SHEET" };
+                bottomTabs.TabPages.Insert(insertAt, newTab);
+
+                bottomTabs.SelectedTab = newTab;
+                lastValidTabIndex = bottomTabs.SelectedIndex;
+                LoadSheetIntoGrid(newName);
+                SaveSheetOrder();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("复制副本失败：" + ex.Message);
+            }
         }
 
         private void RenameCurrentSheet()
