@@ -22,6 +22,7 @@ namespace 视频内容制作与多平台发布进度管理表
         // ===== 项目选择 =====
         private ComboBox cboProject;
         private ToolTip tipProjects;
+        private ToolTip tipFormat;
         private string currentProject = "默认项目";
         private bool suppressProjectChange = false;
         private const string ItemNewProject = "＋ 新建项目…";
@@ -433,19 +434,25 @@ namespace 视频内容制作与多平台发布进度管理表
                 sep3, lblProject, pnlProject
             });
 
-            // ===== 第二行：格式工具栏 =====
-            FlowLayoutPanel fmtPanel = new FlowLayoutPanel
+            // ===== 第二行：格式工具栏（右侧带小太阳按钮） =====
+            Panel fmtArea = new Panel
             {
                 Dock = DockStyle.Top,
                 Height = 44,
-                Padding = new Padding(12, 6, 12, 6),
-                BackColor = Color.FromArgb(250, 251, 254),
-                WrapContents = false
+                BackColor = Color.FromArgb(250, 251, 254)
             };
-            fmtPanel.Paint += (s, e) =>
+            fmtArea.Paint += (s, e) =>
             {
                 using (Pen p = new Pen(Color.FromArgb(228, 233, 242)))
-                    e.Graphics.DrawLine(p, 0, fmtPanel.Height - 1, fmtPanel.Width, fmtPanel.Height - 1);
+                    e.Graphics.DrawLine(p, 0, fmtArea.Height - 1, fmtArea.Width, fmtArea.Height - 1);
+            };
+
+            FlowLayoutPanel fmtPanel = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                Padding = new Padding(12, 6, 12, 6),
+                BackColor = Color.Transparent,
+                WrapContents = false
             };
 
             cboFontName = new ComboBox
@@ -564,13 +571,45 @@ namespace 视频内容制作与多平台发布进度管理表
                 MakeFmtSep()
             });
 
+            // 格式栏最右端的小太阳按钮：生成发布日期列
+            Button btnSun = new Button
+            {
+                Text = "☀",
+                Width = 26,
+                Height = 26,
+                FlatStyle = FlatStyle.Flat,
+                UseVisualStyleBackColor = false,
+                BackColor = Color.White,
+                ForeColor = Color.FromArgb(225, 160, 30),
+                Font = new Font("Segoe UI Symbol", 12F),
+                Cursor = Cursors.Hand,
+                TabStop = false,
+                Anchor = AnchorStyles.Top | AnchorStyles.Right
+            };
+            btnSun.FlatAppearance.BorderSize = 1;
+            btnSun.FlatAppearance.BorderColor = Color.FromArgb(214, 221, 232);
+            btnSun.FlatAppearance.MouseOverBackColor = Color.FromArgb(240, 246, 255);
+            btnSun.FlatAppearance.MouseDownBackColor = Color.FromArgb(226, 237, 255);
+            btnSun.Click += (s, e) => AddPublishDateColumn();
+
+            tipFormat = new ToolTip();
+            tipFormat.SetToolTip(btnSun, "生成发布日期列（在所有列最后追加）");
+
+            fmtArea.Controls.Add(fmtPanel);
+            fmtArea.Controls.Add(btnSun);
+            btnSun.BringToFront();
+
+            btnSun.Location = new Point(fmtArea.Width - btnSun.Width - 8, (fmtArea.Height - btnSun.Height) / 2);
+            fmtArea.Resize += (s, e) =>
+                btnSun.Location = new Point(fmtArea.Width - btnSun.Width - 8, (fmtArea.Height - btnSun.Height) / 2);
+
             Panel toolArea = new Panel
             {
                 Dock = DockStyle.Top,
                 Height = 118,
                 BackColor = Color.White
             };
-            toolArea.Controls.Add(fmtPanel);
+            toolArea.Controls.Add(fmtArea);
             toolArea.Controls.Add(topPanel);
             this.Controls.Add(toolArea);
 
@@ -1739,7 +1778,7 @@ namespace 视频内容制作与多平台发布进度管理表
         {
             if (colIndex < 0 || colIndex >= dgv.Columns.Count) return;
             DataGridViewColumn col = dgv.Columns[colIndex];
-            if (col is DataGridViewCheckBoxColumn) return;   // 勾选列不复制
+            if (col is DataGridViewCheckBoxColumn) return;
 
             StringBuilder sb = new StringBuilder();
             foreach (DataGridViewRow row in dgv.Rows)
@@ -1757,7 +1796,7 @@ namespace 视频内容制作与多平台发布进度管理表
         {
             if (colIndex < 0 || colIndex >= dgv.Columns.Count) return;
             DataGridViewColumn col = dgv.Columns[colIndex];
-            if (col is DataGridViewCheckBoxColumn) return;   // 勾选列不粘贴
+            if (col is DataGridViewCheckBoxColumn) return;
 
             string text = "";
             try { text = Clipboard.GetText(); } catch { }
@@ -3139,6 +3178,34 @@ namespace 视频内容制作与多平台发布进度管理表
             PushUndo();
             dgv.Columns[colIndex].HeaderText = newHeader;
             MarkDirty();
+        }
+
+        // 在所有列最后追加「发布日期」列（日期选择）
+        private void AddPublishDateColumn()
+        {
+            foreach (DataGridViewColumn c in dgv.Columns)
+            {
+                if (c.Name == "PublishDate" || c.HeaderText == "发布日期")
+                {
+                    MessageBox.Show("当前表已经有「发布日期」列了。");
+                    return;
+                }
+            }
+
+            PushUndo();
+
+            string internalName = "PublishDate_" + DateTime.Now.Ticks;
+            AddColDef(internalName, "发布日期", false, 100);
+
+            DataGridViewColumn newCol = dgv.Columns[internalName];
+            newCol.DisplayIndex = dgv.Columns.Count - 1;
+            newCol.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+
+            foreach (DataGridViewRow row in dgv.Rows)
+                row.Cells[internalName].Value = "";
+
+            MarkDirty();
+            dgv.Invalidate();
         }
 
         private string Prompt(string text, string title)
