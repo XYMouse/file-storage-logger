@@ -264,7 +264,7 @@ namespace 视频内容制作与多平台发布进度管理表
                 }
                 else if (bottomTabs.SelectedTab != null)
                 {
-                    AutoSaveCurrentSheet();                   // 换标签前自动保存上一个表
+                    AutoSaveCurrentSheet();
                     lastValidTabIndex = bottomTabs.SelectedIndex;
                     LoadSheetIntoGrid(bottomTabs.SelectedTab.Text);
                     SaveSheetOrder();
@@ -361,6 +361,7 @@ namespace 视频内容制作与多平台发布进度管理表
             ContextMenuStrip headerMenu = new ContextMenuStrip();
             ToolStripMenuItem miAsc = new ToolStripMenuItem("递增(&A)");
             ToolStripMenuItem miDesc = new ToolStripMenuItem("递减(&D)");
+            ToolStripMenuItem miRenameColH = new ToolStripMenuItem("重命名此列");
             ToolStripMenuItem miInsBefore = new ToolStripMenuItem("在此列前插入列");
             ToolStripMenuItem miInsAfter = new ToolStripMenuItem("在此列后插入列");
             ToolStripMenuItem miDelCol = new ToolStripMenuItem("删除此列");
@@ -368,6 +369,7 @@ namespace 视频内容制作与多平台发布进度管理表
 
             miAsc.Click += (s, e) => SortByColumn(headerMenuCol, true);
             miDesc.Click += (s, e) => SortByColumn(headerMenuCol, false);
+            miRenameColH.Click += (s, e) => RenameColumnAt(headerMenuCol);
             miInsBefore.Click += (s, e) => InsertColumnAt(headerMenuCol, true);
             miInsAfter.Click += (s, e) => InsertColumnAt(headerMenuCol, false);
             miDelCol.Click += (s, e) => DeleteColumn(headerMenuCol);
@@ -378,8 +380,9 @@ namespace 视频内容制作与多平台发布进度管理表
             headerMenu.Items.Add(new ToolStripSeparator());
             headerMenu.Items.Add(miInsBefore);
             headerMenu.Items.Add(miInsAfter);
-            headerMenu.Items.Add(miDelCol);
+            headerMenu.Items.Add(miRenameColH);
             headerMenu.Items.Add(new ToolStripSeparator());
+            headerMenu.Items.Add(miDelCol);
             headerMenu.Items.Add(miDelRowsH);
 
             dgv.CellMouseDown += (s, e) =>
@@ -496,7 +499,6 @@ namespace 视频内容制作与多平台发布进度管理表
             this.Text = isDirty ? t + " *" : t;
         }
 
-        // 静默保存当前表
         private bool SaveCurrentSheetSilently()
         {
             try
@@ -514,13 +516,11 @@ namespace 视频内容制作与多平台发布进度管理表
             }
         }
 
-        // 切标签前自动保存上一个表
         private void AutoSaveCurrentSheet()
         {
             if (isDirty) SaveCurrentSheetSilently();
         }
 
-        // 离开前询问（返回 false 表示用户取消）
         private bool TrySaveBeforeLeave(string actionName)
         {
             if (!isDirty) return true;
@@ -542,7 +542,6 @@ namespace 视频内容制作与多平台发布进度管理表
         {
             if (!Directory.Exists(projectsRoot)) Directory.CreateDirectory(projectsRoot);
 
-            // 旧版数据迁移
             var rootFiles = Directory.GetFiles(projectsRoot)
                 .Where(f => f.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase)
                             || Path.GetFileName(f) == "sheet_order.txt")
@@ -588,7 +587,6 @@ namespace 视频内容制作与多平台发布进度管理表
             string sel = cboProject.SelectedItem?.ToString();
             if (string.IsNullOrEmpty(sel)) return;
 
-            // 切换项目 / 新建 / 重命名 / 删除 前，先问是否保存
             if (!TrySaveBeforeLeave("切换项目"))
             {
                 RestoreProjectSelection();
@@ -1365,6 +1363,19 @@ namespace 视频内容制作与多平台发布进度管理表
             }
         }
 
+        // 按列下标重命名（表头右键用）
+        private void RenameColumnAt(int colIndex)
+        {
+            if (colIndex < 0 || colIndex >= dgv.Columns.Count) return;
+
+            string oldHeader = dgv.Columns[colIndex].HeaderText;
+            string newHeader = Prompt("请输入新的列名：", oldHeader);
+            if (string.IsNullOrWhiteSpace(newHeader) || newHeader == oldHeader) return;
+
+            dgv.Columns[colIndex].HeaderText = newHeader;
+            MarkDirty();
+        }
+
         private string Prompt(string text, string title)
         {
             using (Form prompt = new Form { Width = 400, Height = 160, Text = title, StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog })
@@ -1561,7 +1572,7 @@ namespace 视频内容制作与多平台发布进度管理表
             if (string.IsNullOrWhiteSpace(name)) return;
             if (bottomTabs.TabPages.Cast<TabPage>().Any(tp => tp.Text == name)) { MessageBox.Show("已有同名工作表！"); return; }
 
-            if (!SaveCurrentSheetSilently()) return;   // 先把当前表保存
+            if (!SaveCurrentSheetSilently()) return;
 
             int addIdx = bottomTabs.TabPages.Count - 1;
             TabPage newTab = new TabPage(name) { Tag = "SHEET" };
