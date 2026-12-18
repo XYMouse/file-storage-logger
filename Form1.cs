@@ -30,11 +30,12 @@ namespace 视频内容制作与多平台发布进度管理表
         private const int ProjectVisibleRows = 3;
         private const int ProjectRowHeight = 20;
 
-        // ===== 表头颜色（整条默认 + 单列） =====
-        private Color headerBackColor = Color.FromArgb(100, 133, 190);
-        private string HeaderColorFile => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "header_color.txt");
-        private Dictionary<string, Color> colHeaderColors = new Dictionary<string, Color>();
-        private string ColHeaderColorsFile => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "header_colors.txt");
+        // ===== 表头颜色：按「项目（目录）+ 标签页（表名）」独立保存 =====
+        private static readonly Color DefaultHeaderBackColor = Color.FromArgb(100, 133, 190);
+        private Dictionary<string, Color> sheetHeaderColors = new Dictionary<string, Color>();  // 表名 -> 整条默认色
+        private Dictionary<string, Color> colHeaderColors = new Dictionary<string, Color>();    // "表名|列名" -> 单列色
+        private string HeaderColorFile => Path.Combine(baseDir, "header_color.txt");            // 行格式：表名|argb
+        private string ColHeaderColorsFile => Path.Combine(baseDir, "header_colors.txt");       // 行格式：表名|列名|argb
 
         // ===== 未保存标记 =====
         private bool isDirty = false;
@@ -295,59 +296,73 @@ namespace 视频内容制作与多平台发布进度管理表
             b.FlatAppearance.MouseDownBackColor = Color.FromArgb(190, 45, 45);
         }
 
-        // ===== 表头颜色相关 =====
-        private void LoadHeaderColor()
+        // ===== 表头颜色（按项目 + 标签页独立） =====
+        private void LoadHeaderColors()
         {
+            sheetHeaderColors.Clear();
+            colHeaderColors.Clear();
             try
             {
                 if (File.Exists(HeaderColorFile))
                 {
-                    int argb;
-                    if (int.TryParse(File.ReadAllText(HeaderColorFile).Trim(), out argb))
-                        headerBackColor = Color.FromArgb(argb);
+                    foreach (var line in File.ReadAllLines(HeaderColorFile, Encoding.UTF8))
+                    {
+                        var p = line.Split('|');
+                        if (p.Length != 2) continue;
+                        int argb;
+                        if (int.TryParse(p[1], out argb))
+                            sheetHeaderColors[p[0]] = Color.FromArgb(argb);
+                    }
                 }
-            }
-            catch { }
-        }
-
-        private void SaveHeaderColor()
-        {
-            try { File.WriteAllText(HeaderColorFile, headerBackColor.ToArgb().ToString()); } catch { }
-        }
-
-        private void LoadColHeaderColors()
-        {
-            try
-            {
-                if (!File.Exists(ColHeaderColorsFile)) return;
-                foreach (var line in File.ReadAllLines(ColHeaderColorsFile, Encoding.UTF8))
+                if (File.Exists(ColHeaderColorsFile))
                 {
-                    var p = line.Split('|');
-                    if (p.Length != 2) continue;
-                    int argb;
-                    if (int.TryParse(p[1], out argb))
-                        colHeaderColors[p[0]] = Color.FromArgb(argb);
+                    foreach (var line in File.ReadAllLines(ColHeaderColorsFile, Encoding.UTF8))
+                    {
+                        var p = line.Split('|');
+                        if (p.Length != 3) continue;
+                        int argb;
+                        if (int.TryParse(p[2], out argb))
+                            colHeaderColors[p[0] + "|" + p[1]] = Color.FromArgb(argb);
+                    }
                 }
             }
             catch { }
         }
 
-        private void SaveColHeaderColors()
+        private void SaveHeaderColors()
         {
             try
             {
-                var lines = colHeaderColors.Select(kv => kv.Key + "|" + kv.Value.ToArgb().ToString());
-                File.WriteAllLines(ColHeaderColorsFile, lines, Encoding.UTF8);
+                if (!Directory.Exists(baseDir)) Directory.CreateDirectory(baseDir);
+                File.WriteAllLines(HeaderColorFile,
+                    sheetHeaderColors.Select(kv => kv.Key + "|" + kv.Value.ToArgb().ToString()), Encoding.UTF8);
+                File.WriteAllLines(ColHeaderColorsFile,
+                    colHeaderColors.Select(kv => kv.Key + "|" + kv.Value.ToArgb().ToString()), Encoding.UTF8);
             }
             catch { }
         }
 
+        // 当前标签页的「整条默认色」
+        private Color CurrentSheetHeaderColor
+        {
+            get
+            {
+                Color c;
+                if (!string.IsNullOrEmpty(currentSheetName) && sheetHeaderColors.TryGetValue(currentSheetName, out c))
+                    return c;
+                return DefaultHeaderBackColor;
+            }
+        }
+
+        // 当前标签页某一列的颜色（没单独设就取本页整条默认色）
         private Color GetHeaderColor(int colIndex)
         {
-            if (colIndex < 0 || colIndex >= dgv.Columns.Count) return headerBackColor;
+            if (colIndex < 0 || colIndex >= dgv.Columns.Count) return CurrentSheetHeaderColor;
+            string cn = dgv.Columns[colIndex].Name;
             Color c;
-            if (colHeaderColors.TryGetValue(dgv.Columns[colIndex].Name, out c)) return c;
-            return headerBackColor;
+            if (!string.IsNullOrEmpty(currentSheetName) &&
+                colHeaderColors.TryGetValue(currentSheetName + "|" + cn, out c)) return c;
+            return CurrentSheetHeaderColor;
         }
 
         private Color HeaderForeColorFor(Color bg)
@@ -358,29 +373,34 @@ namespace 视频内容制作与多平台发布进度管理表
 
         private void ApplyHeaderColor()
         {
-            dgv.ColumnHeadersDefaultCellStyle.BackColor = headerBackColor;
-            dgv.ColumnHeadersDefaultCellStyle.SelectionBackColor = headerBackColor;
-            dgv.ColumnHeadersDefaultCellStyle.ForeColor = HeaderForeColorFor(headerBackColor);
-            dgv.ColumnHeadersDefaultCellStyle.SelectionForeColor = HeaderForeColorFor(headerBackColor);
+            Color c = CurrentSheetHeaderColor;
+            dgv.ColumnHeadersDefaultCellStyle.BackColor = c;
+            dgv.ColumnHeadersDefaultCellStyle.SelectionBackColor = c;
+            dgv.ColumnHeadersDefaultCellStyle.ForeColor = HeaderForeColorFor(c);
+            dgv.ColumnHeadersDefaultCellStyle.SelectionForeColor = HeaderForeColorFor(c);
             dgv.Invalidate();
         }
 
+        // 更换「整条表头背景色」（只对当前标签页）
         private void PickHeaderBackColor()
         {
+            if (string.IsNullOrEmpty(currentSheetName)) return;
             using (var cd = new ColorDialog { FullOpen = true })
             {
-                cd.Color = headerBackColor;
+                cd.Color = CurrentSheetHeaderColor;
                 if (cd.ShowDialog() != DialogResult.OK) return;
 
-                headerBackColor = cd.Color;
-                SaveHeaderColor();
+                sheetHeaderColors[currentSheetName] = cd.Color;
+                SaveHeaderColors();
                 ApplyHeaderColor();
             }
         }
 
+        // 更换「此列表头颜色」（只对当前标签页的当前列）
         private void PickColumnHeaderColor()
         {
             if (headerMenuCol < 0 || headerMenuCol >= dgv.Columns.Count) return;
+            if (string.IsNullOrEmpty(currentSheetName)) return;
             string cn = dgv.Columns[headerMenuCol].Name;
 
             using (var cd = new ColorDialog { FullOpen = true })
@@ -388,18 +408,36 @@ namespace 视频内容制作与多平台发布进度管理表
                 cd.Color = GetHeaderColor(headerMenuCol);
                 if (cd.ShowDialog() != DialogResult.OK) return;
 
-                colHeaderColors[cn] = cd.Color;
-                SaveColHeaderColors();
+                colHeaderColors[currentSheetName + "|" + cn] = cd.Color;
+                SaveHeaderColors();
                 dgv.Invalidate();
             }
         }
 
+        // 恢复「此列表头默认颜色」= 最初的颜色
         private void ResetColumnHeaderColor()
         {
             if (headerMenuCol < 0 || headerMenuCol >= dgv.Columns.Count) return;
+            if (string.IsNullOrEmpty(currentSheetName)) return;
             string cn = dgv.Columns[headerMenuCol].Name;
-            if (colHeaderColors.Remove(cn)) SaveColHeaderColors();
+
+            colHeaderColors[currentSheetName + "|" + cn] = DefaultHeaderBackColor;
+            SaveHeaderColors();
             dgv.Invalidate();
+        }
+
+        // 恢复「此行默认颜色」= 整条表头回到最初颜色，并清掉本页所有单列颜色
+        private void ResetRowHeaderColor()
+        {
+            if (string.IsNullOrEmpty(currentSheetName)) return;
+
+            sheetHeaderColors.Remove(currentSheetName);
+            foreach (var k in colHeaderColors.Keys
+                             .Where(k => k.StartsWith(currentSheetName + "|")).ToList())
+                colHeaderColors.Remove(k);
+
+            SaveHeaderColors();
+            ApplyHeaderColor();
         }
 
         private void InitUI()
@@ -411,9 +449,6 @@ namespace 视频内容制作与多平台发布进度管理表
             this.StartPosition = FormStartPosition.CenterScreen;
             this.Font = new Font("微软雅黑", 9F);
             this.BackColor = Color.FromArgb(243, 246, 251);
-
-            LoadHeaderColor();
-            LoadColHeaderColors();
 
             // ===== 第一行工具栏 =====
             const int projectListH = ProjectVisibleRows * ProjectRowHeight + 4;   // 3 行可见
@@ -762,12 +797,12 @@ namespace 视频内容制作与多平台发布进度管理表
                 ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableWithoutHeaderText
             };
 
-            dgv.ColumnHeadersDefaultCellStyle.BackColor = headerBackColor;
-            dgv.ColumnHeadersDefaultCellStyle.ForeColor = HeaderForeColorFor(headerBackColor);
+            dgv.ColumnHeadersDefaultCellStyle.BackColor = CurrentSheetHeaderColor;
+            dgv.ColumnHeadersDefaultCellStyle.ForeColor = HeaderForeColorFor(CurrentSheetHeaderColor);
             dgv.ColumnHeadersDefaultCellStyle.Font = new Font("微软雅黑", 9.5F, FontStyle.Bold);
             dgv.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
-            dgv.ColumnHeadersDefaultCellStyle.SelectionBackColor = headerBackColor;
-            dgv.ColumnHeadersDefaultCellStyle.SelectionForeColor = HeaderForeColorFor(headerBackColor);
+            dgv.ColumnHeadersDefaultCellStyle.SelectionBackColor = CurrentSheetHeaderColor;
+            dgv.ColumnHeadersDefaultCellStyle.SelectionForeColor = HeaderForeColorFor(CurrentSheetHeaderColor);
             dgv.ColumnHeadersDefaultCellStyle.Padding = new Padding(6, 0, 6, 0);
 
             dgv.DefaultCellStyle.BackColor = Color.White;
@@ -1017,6 +1052,7 @@ namespace 视频内容制作与多平台发布进度管理表
             ToolStripMenuItem miHeaderColorAll = new ToolStripMenuItem("更换整条表头背景色…");
             ToolStripMenuItem miHeaderColorCol = new ToolStripMenuItem("更换此列表头颜色…");
             ToolStripMenuItem miHeaderColorReset = new ToolStripMenuItem("恢复此列表头默认颜色");
+            ToolStripMenuItem miHeaderColorResetRow = new ToolStripMenuItem("恢复此行默认颜色");
 
             miCopyColH.Click += (s, e) => CopyColumn(headerMenuCol);
             miPasteColH.Click += (s, e) => PasteColumn(headerMenuCol);
@@ -1033,6 +1069,7 @@ namespace 视频内容制作与多平台发布进度管理表
             miHeaderColorAll.Click += (s, e) => PickHeaderBackColor();
             miHeaderColorCol.Click += (s, e) => PickColumnHeaderColor();
             miHeaderColorReset.Click += (s, e) => ResetColumnHeaderColor();
+            miHeaderColorResetRow.Click += (s, e) => ResetRowHeaderColor();
 
             headerMenu.Items.Add(miCopyColH);
             headerMenu.Items.Add(miPasteColH);
@@ -1053,6 +1090,7 @@ namespace 视频内容制作与多平台发布进度管理表
             headerMenu.Items.Add(miHeaderColorAll);
             headerMenu.Items.Add(miHeaderColorCol);
             headerMenu.Items.Add(miHeaderColorReset);
+            headerMenu.Items.Add(miHeaderColorResetRow);
 
             dgv.CellMouseDown += (s, e) =>
             {
@@ -1956,17 +1994,17 @@ namespace 视频内容制作与多平台发布进度管理表
             if (lines.Length > 0 && lines[lines.Length - 1] == "")
                 lines = lines.Take(lines.Length - 1).ToArray();
 
-            // 首行是复制的列名 → 去掉，并还原列名
+            // 首行是复制的列名 → 去掉，并还原列名 / 表头色
             if (colClip != null && !string.IsNullOrEmpty(colClip.Header)
                 && lines.Length > 0 && lines[0] == colClip.Header)
             {
                 lines = lines.Skip(1).ToArray();
                 col.HeaderText = colClip.Header;
 
-                if (colClip.HeaderColor.HasValue)
+                if (colClip.HeaderColor.HasValue && !string.IsNullOrEmpty(currentSheetName))
                 {
-                    colHeaderColors[col.Name] = colClip.HeaderColor.Value;
-                    SaveColHeaderColors();
+                    colHeaderColors[currentSheetName + "|" + col.Name] = colClip.HeaderColor.Value;
+                    SaveHeaderColors();
                 }
             }
 
@@ -2058,12 +2096,15 @@ namespace 视频内容制作与多平台发布进度管理表
             string internalName = "Col_" + DateTime.Now.Ticks;
             AddColDef(internalName, header, allCheck, allCheck ? 70 : 110);
 
-            // 表头颜色：沿用源列颜色；没有则用整条默认色
-            colHeaderColors[internalName] =
-                (colClip != null && colClip.HeaderColor.HasValue)
-                    ? colClip.HeaderColor.Value
-                    : headerBackColor;
-            SaveColHeaderColors();
+            // 表头颜色：沿用源列颜色；没有则用当前标签页的整条默认色
+            if (!string.IsNullOrEmpty(currentSheetName))
+            {
+                colHeaderColors[currentSheetName + "|" + internalName] =
+                    (colClip != null && colClip.HeaderColor.HasValue)
+                        ? colClip.HeaderColor.Value
+                        : CurrentSheetHeaderColor;
+                SaveHeaderColors();
+            }
 
             DataGridViewColumn newCol = dgv.Columns[internalName];
             int target = dgv.Columns[colIndex].DisplayIndex + (before ? 0 : 1);
@@ -2239,6 +2280,7 @@ namespace 视频内容制作与多平台发布进度管理表
         {
             if (!Directory.Exists(projectsRoot)) Directory.CreateDirectory(projectsRoot);
 
+            // 老版本目录兼容：把根目录下的表挪进「默认项目」
             var rootFiles = Directory.GetFiles(projectsRoot)
                 .Where(f => f.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase)
                             || Path.GetFileName(f) == "sheet_order.txt")
@@ -2254,15 +2296,17 @@ namespace 视频内容制作与多平台发布进度管理表
                 }
             }
 
+            // 自动识别所有项目文件夹（含更新软件后新增 / 手动复制进来的，只要不是默认项目也算）
             var dirs = Directory.GetDirectories(projectsRoot)
                                 .Select(Path.GetFileName)
-                                .Where(x => !string.IsNullOrWhiteSpace(x))
+                                .Where(x => !string.IsNullOrWhiteSpace(x) && !x.StartsWith("."))
+                                .Distinct()
                                 .ToList();
 
             var savedOrder = LoadProjectOrder();
             dirs = dirs
                 .OrderBy(d => { int i = savedOrder.IndexOf(d); return i < 0 ? int.MaxValue : i; })
-                .ThenBy(d => d)
+                .ThenBy(d => d, StringComparer.CurrentCultureIgnoreCase)
                 .ToList();
 
             if (dirs.Count == 0)
@@ -2271,13 +2315,14 @@ namespace 视频内容制作与多平台发布进度管理表
                 dirs.Add("默认项目");
             }
 
+            // 把新识别到的项目写回 projects_order.txt，下次顺序保持一致
+            SaveProjectOrder(dirs);
+
             suppressProjectChange = true;
             lstProjects.Items.Clear();
             foreach (var d in dirs) lstProjects.Items.Add(d);
             lstProjects.SelectedItem = dirs.Contains(currentProject) ? currentProject : dirs[0];
             suppressProjectChange = false;
-
-            SaveProjectOrder(dirs);
 
             SwitchProject(lstProjects.SelectedItem.ToString());
         }
@@ -2443,6 +2488,10 @@ namespace 视频内容制作与多平台发布进度管理表
                 int oi = order.IndexOf(oldName);
                 if (oi >= 0) { order[oi] = newName; SaveProjectOrder(order); }
 
+                // 项目改名后按新目录重新加载该项目的表头颜色
+                LoadHeaderColors();
+                ApplyHeaderColor();
+
                 MessageBox.Show($"项目已重命名为【{newName}】");
             }
             catch (Exception ex)
@@ -2506,6 +2555,11 @@ namespace 视频内容制作与多平台发布进度管理表
             baseDir = Path.Combine(projectsRoot, name);
             orderFile = Path.Combine(baseDir, "sheet_order.txt");
             if (!Directory.Exists(baseDir)) Directory.CreateDirectory(baseDir);
+
+            // 表头颜色按项目 + 标签页独立：切换项目时重新加载该项目的颜色
+            LoadHeaderColors();
+            currentSheetName = null;
+            ApplyHeaderColor();
 
             LoadAllSheets();
         }
@@ -3207,23 +3261,31 @@ namespace 视频内容制作与多平台发布进度管理表
 
             string[] defaultSheets = { "A", "B", "C", "D", "E" };
 
-            List<string> sheetNames = new List<string>();
-            if (File.Exists(orderFile))
-                sheetNames = File.ReadAllLines(orderFile, Encoding.UTF8).Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
-
-            if (sheetNames.Count == 0) sheetNames = defaultSheets.ToList();
             if (!Directory.Exists(baseDir)) Directory.CreateDirectory(baseDir);
 
+            List<string> sheetNames = new List<string>();
+            if (File.Exists(orderFile))
+                sheetNames = File.ReadAllLines(orderFile, Encoding.UTF8)
+                                 .Where(x => !string.IsNullOrWhiteSpace(x))
+                                 .Distinct().ToList();
+
+            // 自动识别项目目录里新增 / 手动复制进来的 xlsx
             foreach (var file in Directory.GetFiles(baseDir, "*.xlsx"))
             {
                 string name = Path.GetFileNameWithoutExtension(file);
                 if (!sheetNames.Contains(name)) sheetNames.Add(name);
             }
 
+            // 既没有记录也没有文件 → 统一给默认 A~E
+            if (sheetNames.Count == 0) sheetNames = defaultSheets.ToList();
+
             foreach (var name in sheetNames) CreateSheetTab(name);
 
             TabPage addTab = new TabPage("  +  ") { Tag = "__ADD__" };
             bottomTabs.TabPages.Add(addTab);
+
+            // 把识别结果写回 sheet_order.txt（顺序 / 新增页都统一）
+            SaveSheetOrder();
 
             if (bottomTabs.TabPages.Count > 1)
             {
@@ -3275,6 +3337,9 @@ namespace 视频内容制作与多平台发布进度管理表
                 undoStack.Clear();
                 redoStack.Clear();
                 UpdateFormatBarFromSelection();
+
+                // 切表后按当前标签页刷新表头颜色
+                ApplyHeaderColor();
             }
         }
 
@@ -3370,8 +3435,11 @@ namespace 视频内容制作与多平台发布进度管理表
 
             string internalName = "Col_" + DateTime.Now.Ticks;
             AddColDef(internalName, colName, isCheck, isCheck ? 70 : 110);
-            colHeaderColors[internalName] = headerBackColor;
-            SaveColHeaderColors();
+            if (!string.IsNullOrEmpty(currentSheetName))
+            {
+                colHeaderColors[currentSheetName + "|" + internalName] = CurrentSheetHeaderColor;
+                SaveHeaderColors();
+            }
 
             foreach (DataGridViewRow row in dgv.Rows)
                 row.Cells[internalName].Value = isCheck ? (object)false : "";
@@ -3420,8 +3488,11 @@ namespace 视频内容制作与多平台发布进度管理表
 
             string internalName = "PublishDate_" + DateTime.Now.Ticks;
             AddColDef(internalName, "发布日期", false, 100);
-            colHeaderColors[internalName] = headerBackColor;
-            SaveColHeaderColors();
+            if (!string.IsNullOrEmpty(currentSheetName))
+            {
+                colHeaderColors[currentSheetName + "|" + internalName] = CurrentSheetHeaderColor;
+                SaveHeaderColors();
+            }
 
             DataGridViewColumn newCol = dgv.Columns[internalName];
             newCol.DisplayIndex = dgv.Columns.Count - 1;
@@ -3560,14 +3631,15 @@ namespace 视频内容制作与多平台发布进度管理表
                 string internalName = "Col_" + DateTime.Now.Ticks + "_" + i;
                 AddColDef(internalName, header, isCheck, isCheck ? 70 : 110);
 
-                // 新增列表头颜色 = 当前整条默认色
-                colHeaderColors[internalName] = headerBackColor;
+                // 新增列表头颜色 = 当前标签页的整条默认色
+                if (!string.IsNullOrEmpty(currentSheetName))
+                    colHeaderColors[currentSheetName + "|" + internalName] = CurrentSheetHeaderColor;
 
                 foreach (DataGridViewRow row in dgv.Rows)
                     row.Cells[internalName].Value = isCheck ? (object)false : "";
             }
 
-            SaveColHeaderColors();
+            SaveHeaderColors();
             MarkDirty();
             dgv.Invalidate();
         }
@@ -3640,8 +3712,11 @@ namespace 视频内容制作与多平台发布进度管理表
 
             string internalName = "Col_" + DateTime.Now.Ticks;
             AddColDef(internalName, colName, isCheck, isCheck ? 70 : 110);
-            colHeaderColors[internalName] = headerBackColor;
-            SaveColHeaderColors();
+            if (!string.IsNullOrEmpty(currentSheetName))
+            {
+                colHeaderColors[currentSheetName + "|" + internalName] = CurrentSheetHeaderColor;
+                SaveHeaderColors();
+            }
 
             DataGridViewColumn newCol = dgv.Columns[internalName];
             int maxIdx = dgv.Columns.Count - 1;
@@ -3672,7 +3747,12 @@ namespace 视频内容制作与多平台发布进度管理表
             foreach (var k in cellFmts.Keys.Where(k => k.EndsWith("|" + colName)).ToList())
                 cellFmts.Remove(k);
 
-            if (colHeaderColors.Remove(colName)) SaveColHeaderColors();
+            // 同步清掉该列在当前标签页的颜色记录
+            if (!string.IsNullOrEmpty(currentSheetName))
+            {
+                if (colHeaderColors.Remove(currentSheetName + "|" + colName))
+                    SaveHeaderColors();
+            }
 
             MarkDirty();
             dgv.Invalidate();
@@ -3816,6 +3896,14 @@ namespace 视频内容制作与多平台发布进度管理表
                 else
                     WriteSheetXlsx(dstFile);
 
+                // 表头颜色记录也复制一份给新标签页
+                Color sc;
+                if (sheetHeaderColors.TryGetValue(srcName, out sc))
+                    sheetHeaderColors[newName] = sc;
+                foreach (var kv in colHeaderColors.Where(kv => kv.Key.StartsWith(srcName + "|")).ToList())
+                    colHeaderColors[newName + "|" + kv.Key.Substring(srcName.Length + 1)] = kv.Value;
+                SaveHeaderColors();
+
                 int insertAt = bottomTabs.TabPages.IndexOf(bottomTabs.SelectedTab) + 1;
                 TabPage newTab = new TabPage(newName) { Tag = "SHEET" };
                 bottomTabs.TabPages.Insert(insertAt, newTab);
@@ -3847,6 +3935,22 @@ namespace 视频内容制作与多平台发布进度管理表
                 currentSheetName = newName;
                 isDirty = false;
                 UpdateTitle();
+
+                // 表头颜色记录随表名一起改名
+                Color sc;
+                if (sheetHeaderColors.TryGetValue(oldName, out sc))
+                {
+                    sheetHeaderColors.Remove(oldName);
+                    sheetHeaderColors[newName] = sc;
+                }
+                foreach (var kv in colHeaderColors.Where(kv => kv.Key.StartsWith(oldName + "|")).ToList())
+                {
+                    colHeaderColors.Remove(kv.Key);
+                    colHeaderColors[newName + "|" + kv.Key.Substring(oldName.Length + 1)] = kv.Value;
+                }
+                SaveHeaderColors();
+
+                ApplyHeaderColor();
                 SaveSheetOrder();
             }
             catch (Exception ex) { MessageBox.Show("重命名失败：" + ex.Message); }
@@ -3863,6 +3967,12 @@ namespace 视频内容制作与多平台发布进度管理表
             {
                 string file = GetSheetFile(name);
                 if (File.Exists(file)) File.Delete(file);
+
+                // 清掉该标签页的颜色记录
+                sheetHeaderColors.Remove(name);
+                foreach (var k in colHeaderColors.Keys.Where(k => k.StartsWith(name + "|")).ToList())
+                    colHeaderColors.Remove(k);
+                SaveHeaderColors();
 
                 int idx = bottomTabs.SelectedIndex;
                 bottomTabs.TabPages.RemoveAt(idx);
